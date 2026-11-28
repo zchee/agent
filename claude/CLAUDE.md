@@ -76,13 +76,10 @@ Say "setup omc" or run `/oh-my-claudecode:omc-setup`.
 
 ---
 
-## EXTREMELY IMPORTANT
+## Working rules
 
-- **MUST DON'T HOLD BACK. GIVE IT YOUR ALL.**
 - **This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
-- **Execute work step by step against the current plan.**
-- **Reflect after each code change or tool result, evaluate quality, then choose the best next action.**
-- **MUST keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
+- **Keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
   - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one ONLY when that prompt explicitly asks for it.**
   - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese. (Added 2026-10-03 on the user's instruction.)
 - **Before any tool calls for a multi-step task, send a short user-visible update that acknowledges the request and states the first step. Keep it to one or two sentences.**
@@ -263,7 +260,7 @@ Workers run via Claude Code's native `tmux` teammateMode through the
 `/oh-my-claudecode:team` method — the Agent tool with a distinct
 `name` — the only prescribed method, for every lead type.
 
-### Cross-vendor worker models (GPT, grok) through the model gateway
+### Cross-vendor worker models (GPT, Gemini, grok) through the model gateway
 
 The local model gateway (`model-gateway` skill) exposes non-Anthropic models
 to the Agent tool under Claude-style ids. They are reachable **only while
@@ -282,12 +279,16 @@ judges them useful, without asking each time):
 | `claude-gpt-6.1-sol-fast` | code review and verification (`omc-configured-code-reviewer-*`, `omc-configured-verifier-*` agent types); runbook and evidence verification |
 | `claude-gpt-6.1-sol-ultrafast` | the same lane types when the scope is one residual or a re-check and speed matters more than depth |
 | `claude-gpt-6-astra-fast` | second opinion when sol and the lead disagree |
+| `claude-gpt-6.2-sol-fast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-fast-*` agent types) |
+| `claude-gpt-6.2-astra-fast[1m]` | complex tasks: architecture, critique, code review, verification and execution (`gpt62-astra-fast-*` agent types) |
+| `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) |
+| `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) |
 | `claude-grok-4.7-fast[1m]` | security reviews (`~/.claude/agents/grok-security-reviewer.md`; the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line |
 
 Fixed by the same instructions: implementing lanes stay Claude (opus
 unless the task says otherwise); a lane that holds live keys, kubeconfigs
 or tokens gets **no** model override (the credential rule wins); the
-Agent tool's `model` enum cannot name GPT or grok ids, so the pin lives in
+Agent tool's `model` enum cannot name GPT, Gemini or grok ids, so the pin lives in
 the agent definition file or the omc per-agent override
 (`agents.<name>.model` in `~/.config/claude-omc/config.jsonc`). Code written
 by a GPT lane carries `Co-Authored-By: Codex <noreply@openai.com>` beside the
@@ -299,44 +300,11 @@ and `security-review-model-grok`.)
 
 ### Security-gated work: keep the lead(orchestrator) off the credential path
 
-When you are the lead running on Fable 5.1, and a step involves handling a
+When you are the lead running on a Fable model, and a step involves handling a
 live credential — reading a stored auth token, adding a Bearer token to an
 outbound request, or probing an authenticated endpoint — running that step
 **myself** can trigger a dual-use security check whose fallback path lands on
-Opus 4.8. That fallback is expensive and usually unwanted.
-
-<!--
-Option A (disabled 2026-09-15): Fable-pinned executor lane.
-
-**Avoid it by delegating the credential-touching execution to a Fable
-implementation lane launched through the OMC team runtime**: run
-`/oh-my-claudecode:team 1:executor "<task>"` and pass `model: "fable"` on the
-worker's Agent-tool spawn, rather than running the step in the lead context.
-The worker holds the token and performs the network/auth work; the lead
-receives only the derived facts (observed wire fields, a verdict, a decision)
-and never reads the raw secret. This keeps the whole run on Fable 5.1 and
-preserves the "workers are Fable, not Opus" routing.
-
-The explicit `model: "fable"` is what makes the lane Fable. Without it the
-executor runs on its pinned tier (the `agents.executor.model` override in
-`~/.config/claude-omc/config.jsonc`, else the agent's Sonnet default), and
-`fable` resolves to Fable 5.1 only while `ANTHROPIC_DEFAULT_FABLE_MODEL` is
-unset.
-
-Alternatives, in order of preference:
-1. **Full delegation to the team-launched Fable lane** (default) — design,
-   execution, and recording all move to the worker; the lead reviews
-   the result.
-2. **Hybrid** — lead authors the scaffold/test skeleton; only the
-   token-reading execution goes to the Fable lane. Use when the design work is
-   the bulk and the live call is a single shot.
-3. **User runs it** (`! <cmd>`) — the credential never passes through any
-   agent; the lead parses only the raw output. Use when a single manual
-   call suffices; poor fit for iterative probing.
-4. **Direct spawn fallback** — when the team runtime is unavailable (wedged
-   tmux panes, missing CLI), spawn `oh-my-claudecode:executor` directly with
-   the Agent tool, still passing `model: "fable"`.
--->
+an Opus model. That fallback is expensive and usually unwanted.
 
 Keep the credential out of the lead context by one of two routes:
 
@@ -345,7 +313,7 @@ Keep the credential out of the lead context by one of two routes:
    `/oh-my-claudecode:team 1:executor "<task>"` without a `model` override,
    so the worker runs on the executor's configured model
    (`agents.executor.model` in `~/.config/claude-omc/config.jsonc`) instead of
-   the Fable 5.1 path whose check falls back to Opus 4.8. That configured
+   the Fable path whose check falls back to an Opus model. That configured
    model must not be a Fable model, and this worker never gets
    `model: "fable"`. When the team runtime is unavailable (wedged tmux panes,
    missing CLI), spawn `oh-my-claudecode:executor` directly with the Agent
@@ -365,8 +333,8 @@ assigns, record it as a numbered deviation in that contract's ledger.
 
 Security-review work — anything framed as a 'security review', 'security
 findings', vulnerability hunting, or triaging/remediating such findings —
-must NOT run in the Fable 5.1 lead context: those workloads can trip
-the dual-use security check whose fallback lands on Opus 4.8 (expensive,
+must NOT run in a Fable lead context: those workloads can trip
+the dual-use security check whose fallback lands on an Opus model (expensive,
 unwanted). Instead, ALWAYS stand up a **worker via the team runtime, on grok
 (`claude-grok-4.7[1m]`, see the cross-vendor section above; opus-5 when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
@@ -375,13 +343,13 @@ security-review execution there. The lead receives the findings
 report and rules on it; it never performs the review itself. This is a
 global rule for all projects.
 
-### Detect a Fable 5.1 → Opus 4.8 fallback yourself, then flag the switch-back point
+### Detect a Fable → Opus fallback yourself, then flag the switch-back point
 
 **Detection is the assistant's job, not the user's.** Do not wait to be told
 a fallback happened. The reliable signal is self-identity: the model
 generating a turn knows which model it is, and the session's configured model
 is stated in the environment block. When those disagree — the environment
-says Fable 5.1 and the turn is being served by Opus 4.8 — a fallback has fired.
+names a Fable model and the turn is being served by an Opus model — a fallback has fired.
 Check that at the start of any turn following dual-use-adjacent material
 (security findings, vulnerability triage, credential handling, exploit
 mechanics). Secondary signals, less reliable and to be treated as hints
@@ -487,7 +455,7 @@ Every commit message must follow the Git protocol.
 
 <optional concise body: constraints and approach rationale>
 
-Co-Authored-By: (Claude Opus 5.5 (1M context) or Claude Fable 5.1) <noreply@anthropic.com>
+Co-Authored-By: <name of the Claude model running the session, as the environment states it> <noreply@anthropic.com>
 ```
 
 </example>
@@ -557,12 +525,12 @@ Co-Authored-By: (Claude Opus 5.5 (1M context) or Claude Fable 5.1) <noreply@anth
 
 ## MCP Server
 
-- Web search: MUST Use `mcp-gemini-google-search` MCP server, not the built-in `WebSearch` tool.
+- Web search: Use the `mcp-gemini-google-search` MCP server, not the built-in `WebSearch` tool.
 - Library/API docs: Use `context7` MCP server for detailed library and API information.
 - You are operating in an environment where `ast-grep` is installed.
   For any code search that requires understanding of syntax or code structure, you should default to using `ast-grep --lang [language] -p '<pattern>'`.
   Adjust the `--lang` flag as needed for the specific programming language.
-  Avoid using text-only search tools unless a plain-text search is explicitly requested.
+  Use a text search (`rg`) when the target is a literal string, prose or configuration rather than code structure.
 
 ## Tools
 
@@ -633,7 +601,7 @@ Co-Authored-By: (Claude Opus 5.5 (1M context) or Claude Fable 5.1) <noreply@anth
 
 ### Python scripts
 
-When creating a temporary Python script for a specific task, you **MUST use the `uv` shebang** to make any necessary third-party packages available for that task.
+When creating a temporary Python script for a specific task, use the `uv` shebang to make any necessary third-party packages available for that task.
 <doc path="https://docs.astral.sh/uv/guides/scripts/#using-a-shebang-to-create-an-executable-file">
 
 <example>
