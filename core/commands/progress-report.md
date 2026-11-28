@@ -1,6 +1,6 @@
 ---
 name: progress-report
-description: Reports progress of running plans (tasks)
+description: Report the progress of the plans delegated to workers as phase, wave and acceptance tables with status markers and commit hashes. Use when the user asks where a running plan stands.
 arguments:
   - mode
 argument-hint: 
@@ -31,6 +31,8 @@ Next, check the progress of those plans. You can get this information from the w
 ## Output format:
 
 Present Parity table / Phase table / Wave table in Markdown format. Use ✅ / 🔶 / ⏸ / 🔜 and final commit hash. The output language is determined from the previous context.
+
+The example below is illustrative. Copy the table shapes and the status markers; choose the sections, columns and row counts that fit the plan being reported.
 
 <example>
 
