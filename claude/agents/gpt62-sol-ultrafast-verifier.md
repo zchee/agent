@@ -1,6 +1,6 @@
 ---
 name: gpt62-sol-ultrafast-verifier
-description: "Verification strategy, evidence-based completion checks, test adequacy (cloned from gpt-sol-fast-verifier.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-ultrafast for simple tasks)"
+description: "Verification strategy, evidence-based completion checks, test adequacy (GPT 6.2 sol-ultrafast; simple tasks)"
 model: "claude-gpt-6.2-sol-ultrafast[1m]"
 level: 3
 disallowedTools: Write, Edit

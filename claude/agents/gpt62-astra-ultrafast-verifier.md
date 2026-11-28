@@ -1,6 +1,6 @@
 ---
 name: gpt62-astra-ultrafast-verifier
-description: "Verification strategy, evidence-based completion checks, test adequacy (cloned from gpt-astra-fast-verifier.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-ultrafast for complex tasks)"
+description: "Verification strategy, evidence-based completion checks, test adequacy (GPT 6.2 astra-ultrafast; complex tasks)"
 model: "claude-gpt-6.2-astra-ultrafast[1m]"
 level: 3
 disallowedTools: Write, Edit

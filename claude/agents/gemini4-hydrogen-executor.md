@@ -1,6 +1,6 @@
 ---
 name: gemini4-hydrogen-executor
-description: "Focused task executor for research and implementation work (cloned from gpt-sol-fast-executor.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-fast for simple tasks) (re-cloned from gpt62-sol-fast-executor.md on 2026-11-26 on the user's instruction, pinned to Gemini 4 carbon for simple tasks) (re-cloned from gemini4-carbon-executor.md on 2026-11-27 on the user's instruction, pinned to Gemini 4 hydrogen for simple tasks)"
+description: "Focused task executor for research and implementation work (Gemini 4 hydrogen; simple tasks)"
 model: "claude-gemini-4-hydrogen[1m]"
 level: 2
 ---

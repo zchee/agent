@@ -1,6 +1,6 @@
 ---
 name: gpt62-sol-ultrafast-code-reviewer
-description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (cloned from gpt-sol-fast-code-reviewer.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-ultrafast for simple tasks)"
+description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (GPT 6.2 sol-ultrafast; simple tasks)"
 model: "claude-gpt-6.2-sol-ultrafast[1m]"
 level: 3
 disallowedTools: Write, Edit

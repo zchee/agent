@@ -1,6 +1,6 @@
 ---
 name: gpt62-astra-ultrafast-architect
-description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (cloned from gpt-astra-fast-architect.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-ultrafast for complex tasks)"
+description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (GPT 6.2 astra-ultrafast; complex tasks)"
 model: "claude-gpt-6.2-astra-ultrafast[1m]"
 level: 3
 disallowedTools: Write, Edit

@@ -1,6 +1,6 @@
 ---
 name: gpt62-sol-fast-executor
-description: "Focused task executor for research and implementation work (cloned from gpt-sol-fast-executor.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-fast for simple tasks)"
+description: "Focused task executor for research and implementation work (GPT 6.2 sol-fast; simple tasks)"
 model: "claude-gpt-6.2-sol-fast[1m]"
 level: 2
 ---

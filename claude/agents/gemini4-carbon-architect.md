@@ -1,6 +1,6 @@
 ---
 name: gemini4-carbon-architect
-description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (cloned from gpt-astra-fast-architect.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-fast for complex tasks) (re-cloned from gpt62-astra-fast-architect.md on 2026-11-27 on the user's instruction, pinned to Gemini 4 carbon-fast, claude-gemini-4-carbon-fast[1m], for complex tasks)"
+description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (Gemini 4 carbon; complex tasks)"
 model: "claude-gemini-4-carbon[1m]"
 level: 3
 disallowedTools: Write, Edit

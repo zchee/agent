@@ -1,6 +1,6 @@
 ---
 name: gemini4-carbon-code-reviewer
-description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (cloned from gpt-sol-fast-code-reviewer.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-fast for simple tasks) (re-cloned from gpt62-sol-fast-code-reviewer.md on 2026-11-26 on the user's instruction, pinned to Gemini 4 carbon for simple tasks)"
+description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (Gemini 4 carbon; simple tasks)"
 model: "claude-gemini-4-carbon[1m]"
 level: 3
 disallowedTools: Write, Edit

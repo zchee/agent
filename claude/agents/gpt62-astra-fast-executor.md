@@ -1,6 +1,6 @@
 ---
 name: gpt62-astra-fast-executor
-description: "Focused task executor for research and implementation work (cloned from gpt-astra-fast-executor.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-fast for complex tasks)"
+description: "Focused task executor for research and implementation work (GPT 6.2 astra-fast; complex tasks)"
 model: "claude-gpt-6.2-astra-fast[1m]"
 level: 2
 ---

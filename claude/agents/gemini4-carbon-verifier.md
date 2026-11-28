@@ -1,6 +1,6 @@
 ---
 name: gemini4-carbon-verifier
-description: "Verification strategy, evidence-based completion checks, test adequacy (cloned from gpt-sol-fast-verifier.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 sol-fast for simple tasks) (re-cloned from gpt62-sol-fast-verifier.md on 2026-11-26 on the user's instruction, pinned to Gemini 4 carbon for simple tasks)"
+description: "Verification strategy, evidence-based completion checks, test adequacy (Gemini 4 carbon; simple tasks)"
 model: "claude-gemini-4-carbon[1m]"
 level: 3
 disallowedTools: Write, Edit
