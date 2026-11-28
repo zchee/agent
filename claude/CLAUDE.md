@@ -284,6 +284,7 @@ judges them useful, without asking each time):
 | `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) |
 | `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) |
 | `claude-grok-4.7-fast[1m]` | security reviews (`~/.claude/agents/grok-security-reviewer.md`; the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line |
+| `claude-grok-4.7[1m]` | security reviews through the team runtime (`omc-configured-security-reviewer-*` agent type) |
 
 Fixed by the same instructions: implementing lanes stay Claude (opus
 unless the task says otherwise); a lane that holds live keys, kubeconfigs
@@ -336,7 +337,7 @@ findings', vulnerability hunting, or triaging/remediating such findings —
 must NOT run in a Fable lead context: those workloads can trip
 the dual-use security check whose fallback lands on an Opus model (expensive,
 unwanted). Instead, ALWAYS stand up a **worker via the team runtime, on grok
-(`claude-grok-4.7[1m]`, see the cross-vendor section above; opus-5 when the
+(`claude-grok-4.7[1m]`, see the cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
 security-review execution there. The lead receives the findings
@@ -420,6 +421,10 @@ root defined in `<worktree_paths>` above (the repository root by default,
 Every other `.omc` — one nested below a subdirectory, such as `.omc/specs/.omc`
 or `internal/foo/.omc` — is unnecessary. Delete it whenever you find one,
 without being asked; this rule is the standing approval for that deletion.
+Two cases are never stray: `~/.claude/.omc` (`claude/.omc` in the `agent` repository), which holds
+OMC's user-level files (`update-check.json`, `update-state.json`, `cache-occupancy/`), and a `.omc`
+inside a vendored or installed checkout of another repository (for example under a `plugins/`
+directory), which belongs to that checkout.
 
 - **Find them:** `fd -H -I -t d '^\.omc$' <repo-root>`. Every hit other than
   the state root is stray.
