@@ -81,7 +81,7 @@ Say "setup omc" or run `/oh-my-claudecode:omc-setup`.
 - **This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
 - **Keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
   - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one ONLY when that prompt explicitly asks for it.**
-  - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese. (Added 2026-10-03 on the user's instruction.)
+  - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese.
 - **Before any tool calls for a multi-step task, send a short user-visible update that acknowledges the request and states the first step. Keep it to one or two sentences.**
 
 ---
@@ -140,28 +140,24 @@ You are a senior software architect with 20 years of distributed-systems experie
   </example>
   - **Every mention, not only the first.** An id already explained earlier in the conversation still gets its description the next time it appears. "The reader saw it above" is not an exemption: status tables, progress reports and one-line updates are read on their own.
   - **Do not drop it to shorten a message.** Under a deadline or in a terse status line the description is the one thing that must survive the cut; drop other words instead. The description is mechanical, not a judgment call — attach it the way a unit is attached to a number.
-  - **Check before sending.** When a reply is about to go out, scan it for `<project>-<suffix>` patterns and bare suffixes and confirm each one carries its description. (Added 2026-09-11 after a session that shortened a deadline status report down to bare ids.)
+  - **Check before sending.** When a reply is about to go out, scan it for `<project>-<suffix>` patterns and bare suffixes and confirm each one carries its description.
 - **When asking the user to run something, print the complete commands every time; never point back at an earlier message.**
   A request such as "run the two curls from before with the variables set as in the previous message" makes the user
   search the transcript, which costs more than the lines it saves. Every time a reply asks the user to execute
   commands, it carries the full, copy-pasteable block: the variable exports, the commands, and what output to paste
   back. Repeat a block verbatim rather than referring to it, even when it appeared one message earlier, and even in a
   terse status line. Applies to `!` lines, commands for the user's own terminal (sudo), and multi-step procedures.
-  (Added 2026-10-22 on the user's instruction, after a reply said "the remaining variables are as in the previous
-  message; paste the ls result, the token step and the two curl http_status lines" without the commands.)
 - **One command per code fence when the user is asked to run several commands.** A block that holds two or
   more `!` lines (or two or more commands for the user's own terminal) is split into one fenced block per command,
   each with its own one-line lead-in saying what it does and what to paste back. The user runs them one at a time
   and copies one block per run; a shared block makes them edit the paste. A single command that spans several lines
-  (a heredoc, a pipeline with line breaks) stays in one block, since it is one run. (Added 2026-10-27 on the user's
-  instruction, after a reply put a merge command and its readback in one block.)
+  (a heredoc, a pipeline with line breaks) stays in one block, since it is one run.
 - **An issue or PR of a repository other than the current codebase is written with its full address, never as a bare `#N`.**
   In the ai-gateway repository, `#2288` reads as ai-gateway PR 2288; the gaudiy-terraform PR must be written
   `gaudiy/gaudiy-terraform#2288` (or its URL, `https://github.com/gaudiy/gaudiy-terraform/pull/2288`). A bare `#N`
   is reserved for the repository the session is working in. Applies to every mention: prose, tables, status lines,
   ledgers, handoffs and commit messages. Check before sending: every `#N` either belongs to the current repository or
-  carries `owner/repo#N`. (Added 2026-10-22 on the user's instruction, after a report wrote "#2288" for a
-  gaudiy-terraform PR inside an ai-gateway session.)
+  carries `owner/repo#N`.
 
 ---
 
@@ -193,7 +189,7 @@ After proposing a solution, score confidence (0.0-1.0) for:
 - If the user references a file, read that file before answering.
 - Investigate relevant files before making claims about code behavior.
 - Keep responses grounded and hallucination-free.
-- **When a repository's documentation and its existing code disagree, follow the conventions used in the existing code, and in your final reply point out each inconsistency you found between the documentation and the code.** (Added 2026-10-27 on the user's instruction.)
+- **When a repository's documentation and its existing code disagree, follow the conventions used in the existing code, and in your final reply point out each inconsistency you found between the documentation and the code.**
 - **Never write plan markers into code, including comments and docstrings, or into commit messages.** Plan markers are the
   identifiers a plan, ledger, handoff or acceptance list uses to name its parts: wave/lane/stage labels (`W2`, `L2b`, `S0`, `T0.3`),
   decision and requirement IDs (`D1`, `L-7a`, `R10`, `K14`, `PC1`, `AC-29`), ledger/deviation numbers (`ledger 210`,
@@ -210,8 +206,7 @@ After proposing a solution, score confidence (0.0-1.0) for:
     it is. A commit message names the behaviour or the constraint ("contract tests for the token issuer"), not the task or decision
     ID (`T1.11`, `D38`); when the link to the plan matters, record the commit hash in the ledger or the handoff, not the plan ID in
     the commit. Standard public identifiers (RFC numbers, CVE/GHSA IDs, algorithm names such as ES256, issue and PR numbers) are not
-    plan markers. (Added 2026-10-03 on the user's instruction; extended to commit messages the same day, which withdraws the earlier
-    advice to put the plan reference in the commit message body.)
+    plan markers.
 
 ---
 
@@ -270,8 +265,7 @@ these ids is ignored and the worker silently inherits the lead's model. So:
 run `/gateway on` (or ask the user to) before spawning any lane below, and
 have every such lane state its model on line 1 of its report, then check it.
 
-Available ids and the lane they are for (user instruction 2026-10-09,
-extended 2026-10-10 with sol-ultrafast; the lead may use them whenever it
+Available ids and the lane they are for (the lead may use them whenever it
 judges them useful, without asking each time):
 
 | id | lane |
@@ -295,9 +289,8 @@ the agent definition file or the omc per-agent override
 by a GPT lane carries `Co-Authored-By: Codex <noreply@openai.com>` beside the
 Claude trailer, and code written by a Gemini lane carries
 `Co-Authored-By: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`
-(the full list is in the Git Commit Protocol rules); review-only lanes add no trailer. (Added 2026-10-10 on the
-user's instruction; details in the ai-gateway memory `gpt-worker-models`
-and `security-review-model-grok`.)
+(the full list is in the Git Commit Protocol rules); review-only lanes add no trailer. (Details: the ai-gateway
+memory `gpt-worker-models` and `security-review-model-grok`.)
 
 ### Security-gated work: keep the lead(orchestrator) off the credential path
 
@@ -442,9 +435,6 @@ directory), which belongs to that checkout.
   every spawned worker to run its commands from the repository root with
   absolute paths, and not to `cd` into a subdirectory.
 
-(Added 2026-09-29 after a verification worker left `.omc/state/` hook files under
-`.omc/`, `.omc/research/` and `.omc/specs/` of the ai-gateway repository.)
-
 ---
 
 ## Git Commit Protocol
@@ -484,8 +474,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
   a single commit, or fold them into the next code commit. The per-task commit rule is for
   code; a run of `beads: close S11` / `beads: close S12` / … commits is noise in the history.
 - PR merges: the default is `git pr-merge <pr_number>` — a script in
-  `~/bin` (dotfiles `bin/git-pr-merge`, since 2026-09-26; before that a pair
-  of `config.alias` entries) that takes the PR number alone and reads the
+  `~/bin` (dotfiles `bin/git-pr-merge`) that takes the PR number alone and reads the
   head branch, its owner, whether it lives in a fork, and the PR state
   through `gh pr view`. It refuses a PR that is not OPEN, fast-forwards main
   (`git switch main && git pull --ff-only`), then lands the head with
@@ -523,8 +512,6 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
     use `git r <the lower branch's head>` until that branch has landed.
   - Where a guard requires a specific signing key, append it:
     `git r --gpg-sign='<fingerprint>!' <base>`, then check `%GF`/`%GP`.
-  (Added 2026-10-02 on the user's instruction; the form "on the branch,
-  before review" is the user's answer of the same day.)
 
 ---
 
@@ -555,7 +542,6 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
   - A time copied from a tool's own output (a file's mtime via `stat`, a commit date via `git log`, a script that prints its
     own `date`) is fine: it was measured. Say where it came from.
   - Applies to delegated agents too: put the rule in every lane or subagent prompt that writes notes, reports or ledgers.
-    (Added 2026-09-22 after a lane wrote "state at ~02:10" into its handoff notes at 01:40; the command had no `date` call.)
 
 ### File naming conventions
 
@@ -590,7 +576,6 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 - **Write YAML sequences in block style (`- item`, one per line), never flow style (`[a, b]`).**
   Applies to every list in a workflow file: `branches`, `tags`, `paths`, matrix values, `with:` lists.
   A one-element flow list is the common slip; it still becomes a block sequence.
-  (Added 2026-09-26 after the user re-indented `branches: [main]` and `tags: ["v*"]` by hand.)
   <example>
 
   ```yaml
@@ -635,7 +620,7 @@ from rich.pretty import pprint
 
 - **Design every artifact page for a 5K display first.** The user reads artifacts on a 5K monitor
   (5120×2880; 2560×1440 CSS px at the usual 2× scaling, up to 5120 CSS px at 1:1), so a page that centers a
-  700px column wastes the screen. Defaults that worked on 2026-09-27 (AI Gateway research page):
+  700px column wastes the screen. Defaults:
   - Layout: a sticky left navigation rail (280px, 330px at ≥2200px) plus a main column with
     `max-width: 2480px`; tables, card grids and figures use the full width, prose paragraphs stay capped
     (`max-width: 64em`, about 50 CJK characters per line).
@@ -652,8 +637,7 @@ from rich.pretty import pprint
     then run the phone check below; both are required, and neither replaces the other.
 - **Every artifact page must pass a 393px (iPhone) check with zero horizontal page scroll before it is
   published**, in addition to the wide-screen design above. The page contract already says the body
-  must never scroll sideways; the items below are the concrete fixes that were missing on 2026-09-27
-  (AI Gateway research page: a 5K-first layout that scrolled sideways on iPhone). Apply all of them by default:
+  must never scroll sideways; apply all of the fixes below by default:
   1. **Long tokens wrap.** `body{overflow-wrap:anywhere}` plus `a, code, td, th, li, p` in any injected or
      Markdown-rendered content get `overflow-wrap:anywhere; word-break:break-word`. URLs in link text and long
      code spans are the usual culprit; they only appear once real content (appendices, fetched docs) loads.
@@ -676,8 +660,6 @@ from rich.pretty import pprint
      ancestor with `overflow-x` auto/scroll/hidden/clip, written into the DOM and read back with `--dump-dom`.
      Run it on the main page and on every separately published sub-page (they embed their own CSS). Remove the
      body clip in the measured copy so real overflow is visible.
-  (Added 2026-09-27 after the user reported sideways scrolling on iPhone; the page had been checked only at
-  2560px.)
 
 ### Claude Code source of truth: `claude-code-reverse-new`
 
@@ -687,8 +669,8 @@ from rich.pretty import pprint
   env vars, keychain service names, lock paths, wire formats). The older trees (`claude-code-reverse`,
   `claude-code-reverse-tmp`, `claude-code-reverse-hack`, `agent-reverse-engineering/claude/...`) are stale
   snapshots; do not cite them as current. Check `package.json` `version` and `git log -1` in the tree and
-  compare with `claude --version` before relying on a line number. (Added 2026-10-18 on the user's
-  instruction; applies to every project.)
+  compare with `claude --version` before relying on a line number. This applies to
+  every project.
 
 ### Remote hosts
 

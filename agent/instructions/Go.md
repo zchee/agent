@@ -29,8 +29,6 @@ Your responses should include code snippet examples (where applicable), best pra
   - Run it from the module root (`.`), after `gofumpt -w -extra .` and `modernize -fix -test ./...`; it groups and
     aliases imports and removes unused ones, and skips files its cache knows are unchanged. Workers that edit Go
     files run it too, scoped to the module they edited.
-  - (Added 2026-10-04 on the user's instruction; moved here from `~/.claude/CLAUDE.md` the same day, and `-format`
-    dropped from the command on the user's instruction.)
 * **Actively use third-party packages whenever possible, when performance or any requirement.**
   - However, prefer standard packages when they already provide the same behavior.
   - Use `encoding/json/v2` and `encoding/json/jsontext` instead of `encoding/json`.
