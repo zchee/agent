@@ -1,5 +1,5 @@
 <!-- OMC:START -->
-<!-- OMC:VERSION:5.8.2 -->
+<!-- OMC:VERSION:5.8.9 -->
 
 # oh-my-claudecode - Intelligent Multi-Agent Orchestration
 
@@ -79,12 +79,12 @@ Say "setup omc" or run `/oh-my-claudecode:omc-setup`.
 ## EXTREMELY IMPORTANT
 
 - **MUST DON'T HOLD BACK. GIVE IT YOUR ALL.**
+- **This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
 - **Execute work step by step against the current plan.**
 - **Reflect after each code change or tool result, evaluate quality, then choose the best next action.**
 - **MUST keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
   - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one ONLY when that prompt explicitly asks for it.**
   - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese. (Added 2026-10-03 on the user's instruction.)
-  - **Polish every Japanese reply with the `yomiyasu` skill (`/yomiyasu`, plugin `yomiyasu@yomiyasu`) before sending it.** This line counts as the named request the skill requires. Only the Japanese the user reads is polished: it keeps the meaning and every condition, and removes unnatural metaphor, unclear subject-predicate relations and decorative copy. Internal reasoning, worker briefs, code, config and documentation edits are not run through it. (Added 2026-11-10 on the user's instruction, after installing the plugin.)
 - **Before any tool calls for a multi-step task, send a short user-visible update that acknowledges the request and states the first step. Keep it to one or two sentences.**
 
 ---
@@ -291,7 +291,9 @@ Agent tool's `model` enum cannot name GPT or grok ids, so the pin lives in
 the agent definition file or the omc per-agent override
 (`agents.<name>.model` in `~/.config/claude-omc/config.jsonc`). Code written
 by a GPT lane carries `Co-Authored-By: Codex <noreply@openai.com>` beside the
-Claude trailer; review-only lanes add no trailer. (Added 2026-10-10 on the
+Claude trailer, and code written by a Gemini lane carries
+`Co-Authored-By: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`
+(the full list is in the Git Commit Protocol rules); review-only lanes add no trailer. (Added 2026-10-10 on the
 user's instruction; details in the ai-gateway memory `gpt-worker-models`
 and `security-review-model-grok`.)
 
@@ -497,6 +499,7 @@ Co-Authored-By: (Claude Opus 5.5 (1M context) or Claude Fable 5.1) <noreply@anth
 - When a cross-vendor implementation lane wrote the code, the `Co-Authored-By` trailer must credit that lane, kept alongside the Claude architect trailer:
   - codex lane: `Co-Authored-By: Codex <noreply@openai.com>`
   - grok lane: `Co-Authored-By: Grok <noreply@x.ai>`
+  - gemini lane: `Co-Authored-By: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`
 - Git commits: always use `git commit --gpg-sign`.
 - To prevent new lines from being inserted into the commit message for each `-m` flag, do not use one-liners with multiple `-m` flags, such as `git commit -m '...' -m '...'`. Write your commit message in a temporary file and commit by passing that file to the `-F` flag.
 - The 72 Rule
