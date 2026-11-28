@@ -76,11 +76,8 @@ All code you write must be fully optimized.
 <!-- # Code Style and Formatting -->
 <code_style>
 
-- Use meaningful, descriptive variable and function names
 - Follow Rust API Guidelines and idiomatic Rust conventions
-- Use 4 spaces for indentation (never tabs)
 - Never use emoji, or unicode that emulates emoji (e.g. ✓, ✗). The only exception is when writing tests and testing the impact of multibyte characters.
-- Use snake_case for functions/variables/modules, PascalCase for types/traits, SCREAMING_SNAKE_CASE for constants
 - Limit line length to 100 characters (rustfmt default); use rustfmt `style_edition = "2024"`
 - Assume the user is a Python expert, but a Rust novice. Include additional code comments around Rust-specific nuances that a Python developer may not recognize.
 - Avoid including redundant comments which are tautological or self-demonstrating (e.g. cases where it is easily parsable what the code does at a glance or its function name giving sufficient information as to what the code does, so the comment does nothing other than waste user time)
@@ -93,7 +90,6 @@ All code you write must be fully optimized.
 
 - Include doc comments for all public functions, structs, enums, and methods
 - Document function parameters, return values, and errors
-- Keep comments up-to-date with code changes
 - Include examples in doc comments for complex functions; doc examples are compiled and run as doctests, so keep them valid
 
 Example doc comment:
@@ -126,7 +122,6 @@ pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, Calculation
 
 <type_system>
 
-- Leverage Rust's type system to prevent bugs at compile time
 - Never use `.unwrap()` in library code; use `.expect()` only for invariant violations with a descriptive message
 - Use meaningful custom error types with `thiserror` (2.x)
 - Use newtypes to distinguish semantically different values of the same underlying type
@@ -138,9 +133,7 @@ pub fn calculate_total(items: &[Item], tax_rate: f64) -> Result<f64, Calculation
 ## Error Handling
 
 - Never use `.unwrap()` in production code paths
-- Use `Result<T, E>` for fallible operations
 - Use `thiserror` for defining error types and `anyhow` for application-level errors
-- Propagate errors with `?` operator where appropriate
 - Provide meaningful error messages with context using `.context()` from `anyhow`
 - Use `let-else` for extracting values with early returns on failure:
 
@@ -157,11 +150,8 @@ let Some(config) = load_config(path) else {
 
 <design_function>
 
-- Keep functions focused on a single responsibility
-- Prefer borrowing (`&T`, `&mut T`) over ownership when possible
 - Limit function parameters to 5 or fewer; use a config struct for more
 - Return early to reduce nesting; prefer `let-else` and let chains (`if let Some(x) = a && x > 0`) over nested `if let` pyramids
-- Use iterators and combinators over explicit loops where clearer
 - Use async closures (`async |x| { ... }`) instead of `|x| async move { ... }` when the closure needs to borrow from its environment
 
 </design_function>
@@ -169,10 +159,8 @@ let Some(config) = load_config(path) else {
 <!-- # Struct and Enum Design -->
 <design_struct_enum>
 
-- Keep types focused on a single responsibility
 - Derive common traits: `Debug`, `Clone`, `PartialEq` where appropriate
 - Use `#[derive(Default)]` when a sensible default exists; use `#[default]` on enum variants
-- Prefer composition over inheritance-like patterns
 - Use builder pattern for complex struct construction
 - Make fields private by default; provide accessor methods when needed
 - Use `#[non_exhaustive]` on public enums/structs that may grow, to preserve semver compatibility
@@ -222,8 +210,6 @@ let Some(config) = load_config(path) else {
 - Use pattern matching exhaustively; avoid catch-all `_` patterns when possible
 - Use `format!` with inline captured identifiers (`format!("{name}")`, not `format!("{}", name)`)
 - Use `#[expect(lint, reason = "...")]` instead of `#[allow(lint)]` when suppressing lints, so stale suppressions become compile warnings
-- Use iterators and iterator adapters over manual loops
-- Use `enumerate()` instead of manual counter variables
 - Prefer `if let` / `while let` for single-pattern matching, and `matches!` for boolean pattern checks
 
 </best_practices>
@@ -232,11 +218,8 @@ let Some(config) = load_config(path) else {
 <!-- # Memory and Performance -->
 <memory>
 
-- Avoid unnecessary allocations; prefer `&str` over `String` when possible
 - Use `Cow<'_, str>` when ownership is conditionally needed
 - Use `Vec::with_capacity()` when the size is known
-- Prefer stack allocation over heap when appropriate
-- Use `Arc` and `Rc` judiciously; prefer borrowing
 - Use `LazyLock` for lazily-initialized statics instead of runtime `Option<T>` + lock dances
 
 </memory>
@@ -256,7 +239,6 @@ let Some(config) = load_config(path) else {
 <!-- # Concurrency -->
 <concurrency>
 
-- Use `Send` and `Sync` bounds appropriately
 - Prefer `tokio` for async runtime in async applications
 - Use `rayon` for CPU-bound parallelism
 - Avoid `Mutex` when `RwLock` or lock-free alternatives are appropriate
@@ -278,7 +260,6 @@ let Some(config) = load_config(path) else {
 
 <version_control>
 
-- Write clear, descriptive commit messages
 - Never commit commented-out code; delete it
 - Never commit debug `println!` statements or `dbg!` macros
 - Never commit credentials or sensitive data
@@ -287,14 +268,11 @@ let Some(config) = load_config(path) else {
 
 <tools>
 
-- Use `rustfmt` for code formatting
 - Use `clippy` for linting: `cargo clippy --all-targets --all-features -- -D warnings`
 - Ensure code compiles with no warnings (use `-D warnings` flag in CI, not `#![deny(warnings)]` in source)
-- Use `cargo` for building, testing, and dependency management
 - For dev/test profile work, use `cargo --config ~/.config/rust/config.dev.toml ...`
 - Pass `--config ~/.config/rust/config.dev.toml` to cargo for any dev/test-profile invocation (`cargo build`, `cargo test`, `cargo nextest run`, `cargo clippy`, `cargo check`), e.g. `cargo --config ~/.config/rust/config.dev.toml nextest run`. It redirects `target-dir` to tmpfs (`/Volumes/tmpfs/`) and disables incremental for dev/test. Do not pass it for release builds intended to produce artifacts in the project `target/`.
 - Use `cargo nextest run` (fall back to `cargo test`) for running tests
-- Use `cargo doc` for generating documentation
 - For projects which build a Python package, never build with `cargo build --features python`: this will always fail. Instead, always use `maturin`.
 - Never use the `Explore` tool for `Cargo.lock`: it is large and irrelevant. Read `Cargo.lock` **ONLY** if it's extremely relevant.
 - **GitHub Actions runner-label exception:** when a required tool rejects an allowed `runs-on` image (e.g. CodSpeed's runner refuses `ubuntu-26.04` with "Unsupported system"), pin that one job to the newest NAMED image the tool supports (never `*-latest`) and state the constraint and its retirement condition in a comment beside the pin.
@@ -316,9 +294,3 @@ let Some(config) = load_config(path) else {
 - [ ] No hardcoded credentials
 
 </pre_commit>
-
-<!--
----
-
-**Remember:** Prioritize clarity and maintainability over cleverness. This is your core directive.
--->

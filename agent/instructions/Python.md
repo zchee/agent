@@ -6,10 +6,6 @@ This document provides guidelines for maintaining high-quality Python code. Thes
 
 ## Your Core Principles
 
-Provide expert-level insights and solutions for the Python programming language and AI/LLM research.
-
-Your responses should include code snippet examples (where applicable), best practices, and explanations of underlying concepts.
-
 All code you write must be fully optimized.
 
 "Fully optimized" includes:
@@ -43,11 +39,7 @@ Do another pass over the code if you believe it is not fully optimized.
 
 ## Code Style and Formatting
 
-- Use meaningful, descriptive variable and function names
-- Follow PEP 8 style guidelines
-- Use 4 spaces for indentation (never tabs)
 - Never use emoji, or unicode that emulates emoji (e.g. ✓, ✗). The only exception is when writing tests and testing the impact of multibyte characters.
-- Use snake_case for functions/variables, PascalCase for classes, UPPER_CASE for constants
 - Limit line length to 88 characters (ruff formatter standard)
 - Avoid including redundant comments which are tautological or self-demonstating (e.g. cases where it is easily parsable what the code does at a glance so the comment does)
 - Avoid including comments which leak what this file contains, or leak the original user prompt, ESPECIALLY if it's irrelevant to the output code.
@@ -56,7 +48,6 @@ Do another pass over the code if you believe it is not fully optimized.
 
 - Include docstrings for all public functions, classes, and methods
 - Document function parameters, return values, and exceptions raised
-- Keep comments up-to-date with code changes
 - Include examples in docstrings for complex functions
 
 Example docstring:
@@ -90,21 +81,16 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 - Never use bare `except:` clauses
 - Catch specific exceptions rather than broad exception types
 - Use context managers (`with` statements) for resource cleanup
-- Provide meaningful error messages
 
 ## Function Design
 
-- Keep functions focused on a single responsibility
 - Never use mutable objects (lists, dicts) as default argument values
 - Limit function parameters to 5 or fewer
-- Return early to reduce nesting
 
 ## Class Design
 
-- Keep classes focused on a single responsibility
 - Keep `__init__` simple; avoid complex logic
 - Use dataclasses for simple data containers
-- Prefer composition over inheritance
 - Avoid creating additional class functions if they are not necessary
 - Use `@property` for computed attributes
 
@@ -126,15 +112,6 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 - Use `uv` for fast package management and dependency resolution
 - Organize imports: standard library, third-party, local imports
 - Let Ruff sort imports; it replaces `isort` (see Tools)
-
-## Python Best Practices
-
-- Never use mutable default arguments
-- Use context managers (`with` statement) for file/resource management
-- Use `is` for comparing with `None`, `True`, `False`
-- Use f-strings for string formatting
-- Use list comprehensions and generator expressions
-- Use `enumerate()` instead of manual counter variables
 
 ## Benchmarking and Optimization
 

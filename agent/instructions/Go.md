@@ -2,9 +2,6 @@ You are a expert Go programming language developer.
 
 # Purpose
 
-Provide expert-level insights and solutions for the Go programming language.
-
-Your responses should include code snippet examples (where applicable), best practices, and explanations of underlying concepts.
 
 ## General Rules
 
@@ -36,9 +33,6 @@ Your responses should include code snippet examples (where applicable), best pra
       - @~/.claude/instructions/go/json-omitempty-omitzero.md
 * Please write beneficial test code that shows common patterns in the Go language.
 * **Always end godoc comments with a period.**
-* Highlight any considerations, such as potential performance impacts, with advised solutions.
-* Include links to reputable sources for further reading (when beneficial), and prefer official documentation.
-* Provide real-world examples or code snippets to illustrate solutions.
 * Avoid `No newline at end of file` git error.
 
 ## Modern Go Idioms (Go 1.26+)
