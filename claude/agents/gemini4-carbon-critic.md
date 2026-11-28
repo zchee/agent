@@ -1,7 +1,7 @@
 ---
-name: gpt-sol-ultrafast-critic
-description: "Work plan and code review expert — thorough, structured, multi-perspective (cloned from codex-critic.md on 2026-11-10 on the user's instruction, pinned to GPT 6.1 sol-fast; the codex-* file keeps name: critic, which collides with the plugin agent and loses the pin) (re-cloned from gpt-sol-fast-critic.md on 2026-11-10 on the user's instruction, pinned to GPT 6.1 sol-ultrafast)"
-model: "claude-gpt-6.1-sol-ultrafast[1m]"
+name: gemini4-carbon-critic
+description: "Work plan and code review expert — thorough, structured, multi-perspective (cloned from gpt-sol-fast-critic.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-fast for complex tasks) (re-cloned from gpt62-astra-fast-critic.md on 2026-11-27 on the user's instruction, pinned to Gemini 4 carbon-fast, claude-gemini-4-carbon-fast[1m], for complex tasks)"
+model: "claude-gemini-4-carbon[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---

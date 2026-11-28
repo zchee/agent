@@ -1,7 +1,7 @@
 ---
-name: gpt-sol-ultrafast-architect
-description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (cloned from codex-architect.md on 2026-11-10 on the user's instruction, pinned to GPT 6.1 sol-fast; the codex-* file keeps name: architect, which collides with the plugin agent and loses the pin) (re-cloned from gpt-sol-fast-architect.md on 2026-11-10 on the user's instruction, pinned to GPT 6.1 sol-ultrafast)"
-model: "claude-gpt-6.1-sol-ultrafast[1m]"
+name: gemini4-carbon-architect
+description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (cloned from gpt-astra-fast-architect.md on 2026-11-25 on the user's instruction, pinned to GPT 6.2 astra-fast for complex tasks) (re-cloned from gpt62-astra-fast-architect.md on 2026-11-27 on the user's instruction, pinned to Gemini 4 carbon-fast, claude-gemini-4-carbon-fast[1m], for complex tasks)"
+model: "claude-gemini-4-carbon[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---
