@@ -1,5 +1,5 @@
 <!-- OMC:START -->
-<!-- OMC:VERSION:5.8.9 -->
+<!-- OMC:VERSION:5.8.10 -->
 
 # oh-my-claudecode - Intelligent Multi-Agent Orchestration
 
@@ -463,6 +463,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
   - codex lane: `Co-Authored-By: Codex <noreply@openai.com>`
   - grok lane: `Co-Authored-By: Grok <noreply@x.ai>`
   - gemini lane: `Co-Authored-By: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`
+  - antigravity lane: `Co-Authored-By: Google Antigravity <antigravity@google.com>`
 - Git commits: always use `git commit --gpg-sign`.
 - To prevent new lines from being inserted into the commit message for each `-m` flag, do not use one-liners with multiple `-m` flags, such as `git commit -m '...' -m '...'`. Write your commit message in a temporary file and commit by passing that file to the `-F` flag.
 - The 72 Rule
