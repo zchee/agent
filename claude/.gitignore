@@ -4,22 +4,32 @@ chrome/
 daemon/
 debug/
 file-history/
+gateway-switch/leads/
 jobs/
+model-gateway-rc/leads/
+model-gateway/
+paste-cache/
 plugins/.last_inuse_sweep
+plugins/.trash/
 plugins/cache/
 plugins/data/
 plugins/install-counts-cache.json
 plugins/marketplaces/
 plugins/oh-my-claudecode/
 plugins/plugin-catalog-cache.json
+plugins/store/
+plugins/synced/
 projects/
+security/
 session-env/
 sessions/
 shell-snapshots/
+skills/.trash/
 state/
 tasks/
 teams/
 telemetry/
+toolshed/
 
 # OMC
 hooks/**/*.mjs
@@ -41,4 +51,9 @@ daemon.log
 daemon.status.json
 gh-pr-status-cache.json
 history.jsonl
+mcp-needs-auth-cache.json
+policy-limits.json.signature.json
+policy-limits.json.stamp.json
+remote-settings.json.signature.json
+remote-settings.json.synced-at
 stats-cache.json
