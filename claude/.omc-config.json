@@ -1,0 +1,24 @@
+{
+  "taskTool": "beads-rust",
+  "taskToolConfig": {
+    "injectInstructions": true,
+    "useMcp": true
+  },
+  "configuredAt": "2026-08-24T13:37:32Z",
+  "notifications": {
+    "enabled": true,
+    "verbosity": "verbose"
+  },
+  "hudEnabled": true,
+  "nodeBinary": "/opt/local/var/nodenv/versions/24/bin/node",
+  "team": {
+    "ops": {
+      "maxAgents": 20,
+      "defaultAgentType": "claude",
+      "monitorIntervalMs": 30000,
+      "shutdownTimeoutMs": 15000
+    }
+  },
+  "setupCompleted": "2026-08-24T22:41:47+09:00",
+  "setupVersion": "v5.8.10"
+}
