@@ -11,7 +11,10 @@ No request leaves the machine and no API key is read.
 from __future__ import annotations
 
 import json
+import os
 import stat
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -43,6 +46,15 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("SKILL_ROUTER_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key")
+    # A real key or provider choice in the caller's shell must never reach a test.
+    for name in (
+        "OPENROUTER_API_KEY",
+        "SKILL_ROUTER_PROVIDER",
+        "SKILL_ROUTER_MODEL",
+        "SKILL_ROUTER_TYPESAFE_MODEL",
+        "SKILL_ROUTER_OPENROUTER_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     (tmp_path / "config").mkdir()
@@ -96,32 +108,52 @@ def library(env: Path) -> Path:
 
 @pytest.fixture
 def jev(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
-    """Serve System One answers from a responder; record every request."""
+    """Serve System One answers from a responder; record every request.
+
+    A responder returns the answers, an HTTP status, or `(status, body)` to send a
+    whole response body as written: a document to encode as JSON, or raw text.
+    """
     box: dict = {
         "requests": [],
         "headers": [],
+        "paths": [],
         "ports": [],
         "close": False,
         "responder": lambda payload: {},
+        "models": (404, {"detail": "Not Found"}),
+        "gets": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def do_GET(self) -> None:  # noqa: N802 (name fixed by http.server)
+            box["gets"].append((self.path, self.headers.get("Authorization")))
+            status, document = box["models"]
+            body = json.dumps(document).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self) -> None:  # noqa: N802 (name fixed by http.server)
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             box["requests"].append(payload)
             box["headers"].append(dict(self.headers))
+            box["paths"].append(self.path)
             box["ports"].append(self.client_address[1])
             answer = box["responder"](payload)
-            status = answer if isinstance(answer, int) else 200
-            body = json.dumps(
-                {
+            if isinstance(answer, tuple):
+                status, document = answer
+            else:
+                status = answer if isinstance(answer, int) else 200
+                document = {
                     "model": "jev-test",
                     "answers": answer,
                     "usage": {"input_tokens": 10, "output_tokens": 1},
                 }
-            )
+            body = document if isinstance(document, str) else json.dumps(document)
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body.encode())))
@@ -169,6 +201,21 @@ def answers_for(top: str, fits: dict[str, float], action: float = 0.9) -> Respon
             else:
                 out[key] = {"type": "noul", "noul": action}
         return out
+
+    return respond
+
+
+def via_openrouter(answers: Responder, cost: float = 0.0000042) -> Responder:
+    """Wrap a responder so each response has the fields OpenRouter adds."""
+
+    def respond(payload: dict) -> tuple[int, dict]:
+        return 200, {
+            "id": "gen-test",
+            "provider": "TypeSafe",
+            "model": "typesafe/jev-test",
+            "answers": answers(payload),
+            "usage": {"input_tokens": 100, "output_tokens": 7, "cost": cost},
+        }
 
     return respond
 
@@ -454,6 +501,250 @@ def test_route_falls_back_without_an_api_key(
     assert result["decision"] == "fallback" and jev["requests"] == []
 
 
+@pytest.mark.parametrize(
+    ("keys", "configured", "named", "expected"),
+    [
+        (("TYPESAFE_API_KEY", "OPENROUTER_API_KEY"), None, None, "typesafe"),
+        (("OPENROUTER_API_KEY",), None, None, "openrouter"),
+        ((), None, None, "typesafe"),
+        (("TYPESAFE_API_KEY", "OPENROUTER_API_KEY"), "openrouter", None, "openrouter"),
+        (("TYPESAFE_API_KEY",), " OpenRouter ", None, "openrouter"),
+        (("OPENROUTER_API_KEY",), "openrouter", "typesafe", "typesafe"),
+    ],
+)
+def test_resolve_provider(
+    env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keys: tuple[str, ...],
+    configured: str | None,
+    named: str | None,
+    expected: str,
+) -> None:
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    for key in keys:
+        monkeypatch.setenv(key, "test-key")
+    if configured:
+        monkeypatch.setenv("SKILL_ROUTER_PROVIDER", configured)
+
+    assert js.resolve_provider(named).name == expected
+
+
+def test_route_through_openrouter_sends_the_openrouter_key(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    jev["responder"] = via_openrouter(answers_for("review:pr", {"review:pr": 0.91}))
+    request = "Review PR #482 before I merge it."
+
+    result = js.route(
+        request, js.build_index(library), 2000, selection=js.Selection("openrouter")
+    )
+    js.log_decision("manual", request, result)
+
+    assert (result["decision"], result["skill"], result["provider"]) == (
+        "load",
+        "review:pr",
+        "openrouter",
+    )
+    assert jev["paths"] == ["/v1/systemone"] * 2
+    assert [h["Authorization"] for h in jev["headers"]] == [
+        "Bearer openrouter-test-key"
+    ] * 2, "the TypeSafe key must not be sent to OpenRouter"
+    assert (result["model"], result["tokens"]) == ("typesafe/jev-test", 200)
+    assert result["cost"] == pytest.approx(0.0000084)
+    logged = json.loads((js.home_dir() / "route.jsonl").read_text().splitlines()[-1])
+    assert logged["provider"] == "openrouter"
+    assert logged["cost"] == pytest.approx(0.0000084)
+
+
+def test_route_reports_no_cost_when_the_provider_gives_none(
+    library: Path, jev: dict
+) -> None:
+    jev["responder"] = answers_for("review:pr", {"review:pr": 0.91})
+
+    result = js.route(
+        "Review PR #482 before I merge it.", js.build_index(library), 2000
+    )
+
+    assert result["provider"] == "typesafe" and result["tokens"] == 20
+    assert "cost" not in result
+
+
+def test_route_uses_the_provider_from_the_environment(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    monkeypatch.setenv("SKILL_ROUTER_PROVIDER", "openrouter")
+    jev["responder"] = via_openrouter(answers_for("review:pr", {"review:pr": 0.91}))
+
+    result = js.route(
+        "Review PR #482 before I merge it.", js.build_index(library), 2000
+    )
+
+    assert result["provider"] == "openrouter"
+    assert jev["headers"][0]["Authorization"] == "Bearer openrouter-test-key"
+
+
+def test_route_names_the_missing_key_of_the_chosen_provider(
+    library: Path, jev: dict
+) -> None:
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("openrouter"),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == "jev unavailable (OPENROUTER_API_KEY is not set)"
+
+
+def test_route_falls_back_on_an_unknown_provider(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_PROVIDER", "openruter")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    result = js.route("Review PR #482 before I merge it.", js.build_index(library), 500)
+    hook_output = js.run_hook(json.dumps(event), 500)
+    pinned_hook_output = js.run_hook(
+        json.dumps(event), 500, js.Selection("also-unknown")
+    )
+    with pytest.raises(SystemExit) as usage_error:
+        js.main(["--project", str(library), "--provider", "openruter", "auto", "on"])
+
+    assert usage_error.value.code == 2
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert pinned_hook_output == ""
+    logged = [
+        json.loads(line)
+        for line in (js.home_dir() / "route.jsonl").read_text().splitlines()
+    ]
+    assert [(entry["mode"], entry["reason"][:35]) for entry in logged] == [
+        ("auto", "jev unavailable (unknown provider '"),
+        ("auto", "jev unavailable (unknown provider '"),
+    ], "both hook calls reached the unknown-provider fallback"
+    assert not any(js.auto_enabled(p) for p in js.settings_files(library).values())
+    assert result["reason"] == (
+        "jev unavailable (unknown provider 'openruter', expected typesafe or "
+        "openrouter)"
+    )
+    assert js.judge({"accept": ["review:pr"]}, result) == "fail (error)"
+    assert hook_output == ""
+
+
+@pytest.mark.parametrize(
+    ("response", "reason", "detail"),
+    [
+        (
+            (402, {"error": {"code": 402, "message": "Insufficient credits."}}),
+            "jev unavailable (http 402)",
+            "Insufficient credits.",
+        ),
+        (
+            (400, {"detail": "questions: at most 255 options"}),
+            "jev unavailable (http 400)",
+            "questions: at most 255 options",
+        ),
+        (
+            (400, {"detail": {"message": "Unknown model.", "code": "model_not_found"}}),
+            "jev unavailable (http 400)",
+            "Unknown model.",
+        ),
+        (
+            (200, {"error": {"code": 502, "message": "Provider returned error"}}),
+            "jev unavailable (response has no answers)",
+            "Provider returned error",
+        ),
+        (
+            (
+                429,
+                {
+                    "error": {
+                        "message": "Rate limit\nexceeded " + "x" * 300,
+                        "metadata": {"raw": "not-for-display"},
+                    },
+                    "user_id": "not-for-display",
+                },
+            ),
+            "jev unavailable (http 429)",
+            "Rate limit exceeded "
+            + "x" * (js.ERROR_CHARS - len("Rate limit exceeded …"))
+            + "…",
+        ),
+        (
+            (401, {"error": {"message": "No user for key test-key \x1b[31mnow"}}),
+            "jev unavailable (http 401)",
+            "No user for key [redacted] [31mnow",
+        ),
+        (
+            (401, {"error": {"message": "No user for key test\x01-key"}}),
+            "jev unavailable (http 401)",
+            "No user for key [redacted]",
+        ),
+        (
+            (422, {"detail": [{"loc": ["body"], "msg": "x"}]}),
+            "jev unavailable (http 422)",
+            None,
+        ),
+        ((500, "[" * 200_000), "jev unavailable (http 500)", None),
+        ((200, "[" * 200_000), "jev unavailable (response is not JSON)", None),
+        (
+            (200, "<html>bad gateway</html>"),
+            "jev unavailable (response is not JSON)",
+            None,
+        ),
+    ],
+)
+def test_route_shows_the_message_of_the_provider_and_keeps_it_out_of_the_log(
+    library: Path,
+    jev: dict,
+    response: tuple[int, object],
+    reason: str,
+    detail: str | None,
+) -> None:
+    jev["responder"] = lambda payload: response
+    request = "Review PR #482 before I merge it."
+
+    result = js.route(request, js.build_index(library), 2000)
+    js.log_decision("manual", request, result)
+
+    assert result["decision"] == "fallback" and result["reason"] == reason
+    assert result.get("detail") == detail
+    shown = f"{reason}: {detail}" if detail else reason
+    assert f"decision: fallback ({shown}; " in js.format_result(result)
+    logged = json.loads((js.home_dir() / "route.jsonl").read_text().splitlines()[-1])
+    assert logged["reason"] == reason and "detail" not in logged
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"input_tokens": None, "cost": float("nan")},
+        {"input_tokens": "many", "cost": True},
+        {"input_tokens": 10**400, "cost": 1e308},
+        "not an object",
+        None,
+    ],
+)
+def test_route_decides_even_when_the_usage_figures_are_not_numbers(
+    library: Path, jev: dict, usage: object
+) -> None:
+    answers = answers_for("review:pr", {"review:pr": 0.91})
+    jev["responder"] = lambda payload: (
+        200,
+        {"model": "jev-test", "answers": answers(payload), "usage": usage},
+    )
+
+    result = js.route(
+        "Review PR #482 before I merge it.", js.build_index(library), 2000
+    )
+
+    assert (result["decision"], result["skill"]) == ("load", "review:pr")
+    assert result["tokens"] == 0 and "cost" not in result
+
+
 def test_hook_emits_context_only_for_a_match(
     library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,6 +762,23 @@ def test_hook_emits_context_only_for_a_match(
     assert unmatched == ""
     log = (js.home_dir() / "route.jsonl").read_text().splitlines()
     assert len(log) == 2 and "Review PR" not in log[0]
+
+
+def test_hook_routes_through_the_provider_it_is_given(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    jev["responder"] = via_openrouter(answers_for("review:pr", {"review:pr": 0.83}))
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    pinned = js.Selection("openrouter", "typesafe/jev-1.13")
+
+    matched = json.loads(js.run_hook(json.dumps(event), 2000, pinned))
+
+    assert "`review:pr`" in matched["hookSpecificOutput"]["additionalContext"]
+    assert jev["headers"][0]["Authorization"] == "Bearer openrouter-test-key"
+    assert [r["model"] for r in jev["requests"]] == ["typesafe/jev-1.13"] * 2
 
 
 @pytest.mark.parametrize(
@@ -521,6 +829,49 @@ def test_set_auto_adds_and_removes_only_its_own_hook(env: Path) -> None:
     assert js.auto_enabled(settings) is False
 
 
+def test_auto_on_pins_the_provider_named_on_the_command_line(
+    library: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local = js.settings_files(library)["local"]
+
+    js.main(["--project", str(library), "--provider", "openrouter", "auto", "on"])
+    pinned = json.loads(local.read_text())["hooks"]["UserPromptSubmit"]
+    out = capsys.readouterr().out
+    js.main(["--project", str(library), "auto", "on"])
+    unpinned = json.loads(local.read_text())["hooks"]["UserPromptSubmit"]
+    js.main(["--project", str(library), "auto", "off"])
+
+    assert len(pinned) == 1 and pinned[0]["hooks"][0]["command"].endswith(
+        "skill_router.py --provider=openrouter hook"
+    )
+    assert "provider pinned to openrouter" in out
+    assert out.rstrip().endswith(
+        "automatic routing: ON: local\nprovider: openrouter\nmodel: jev-latest\n"
+        "api key: MISSING (OPENROUTER_API_KEY)"
+    )
+    assert len(unpinned) == 1 and unpinned[0]["hooks"][0]["command"].endswith(
+        "skill_router.py hook"
+    )
+    assert not local.exists() or not js.auto_enabled(local)
+
+
+def test_auto_status_reports_an_unknown_provider(
+    library: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_PROVIDER", "openruter")
+
+    js.main(["--project", str(library), "auto", "status"])
+
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith(
+            "automatic routing: OFF\n"
+            "provider: unknown provider 'openruter', expected typesafe or openrouter"
+        )
+    )
+
+
 def test_auto_off_without_a_scope_clears_every_scope(
     library: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -538,7 +889,10 @@ def test_auto_off_without_a_scope_clears_every_scope(
     assert (
         capsys.readouterr()
         .out.rstrip()
-        .endswith("automatic routing: OFF\napi key: present")
+        .endswith(
+            "automatic routing: OFF\nprovider: typesafe\nmodel: jev-latest\n"
+            "api key: present (TYPESAFE_API_KEY)"
+        )
     )
 
 
@@ -604,3 +958,511 @@ def test_validate_prints_the_report_table(
     assert "fail (wrong)" in out and "unjudged 9" in out
     assert "Expected answers, fixed before routing:" in out
     assert "  10: ['None']" in out and "  1: not set" in out
+
+
+def test_route_explain_and_validate_show_what_openrouter_charged(
+    library: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    jev["responder"] = via_openrouter(answers_for("review:pr", {"review:pr": 0.9}))
+    common = ["--project", str(library), "--provider", "openrouter"]
+
+    js.main([*common, "route", "Review PR #482 before I merge it.", "--explain"])
+    explained = capsys.readouterr().out
+    js.main([*common, "validate"])
+    validated = capsys.readouterr().out
+
+    assert explained.startswith("skill: review:pr\nconfidence: 90%\ndecision: load")
+    assert (
+        "provider: openrouter; model: typesafe/jev-test; requested: jev-latest; "
+        "cost: $0.000008\n" in explained
+    )
+    assert "tokens 2000; cost $0.000084" in validated
+
+
+@pytest.mark.parametrize(
+    ("variables", "provider", "named", "expected"),
+    [
+        ({}, "typesafe", None, "jev-latest"),
+        ({}, "openrouter", None, "jev-latest"),
+        ({"SKILL_ROUTER_MODEL": "jev-1.14.0"}, "typesafe", None, "jev-1.14.0"),
+        ({"SKILL_ROUTER_MODEL": "jev-1.14.0"}, "openrouter", None, "jev-1.14.0"),
+        (
+            {
+                "SKILL_ROUTER_MODEL": "jev-1.14.0",
+                "SKILL_ROUTER_OPENROUTER_MODEL": "jev-1.14",
+            },
+            "openrouter",
+            None,
+            "jev-1.14",
+        ),
+        (
+            {
+                "SKILL_ROUTER_MODEL": "jev-1.14.0",
+                "SKILL_ROUTER_OPENROUTER_MODEL": "jev-1.14",
+            },
+            "typesafe",
+            None,
+            "jev-1.14.0",
+        ),
+        (
+            {
+                "SKILL_ROUTER_TYPESAFE_MODEL": "jev-1.13.0",
+                "SKILL_ROUTER_OPENROUTER_MODEL": "liquid/d1.2",
+            },
+            "typesafe",
+            None,
+            "jev-1.13.0",
+        ),
+        (
+            {"SKILL_ROUTER_TYPESAFE_MODEL": "jev-1.13.0"},
+            "typesafe",
+            " jev-preview ",
+            "jev-preview",
+        ),
+        ({}, "openrouter", "~typesafe/jev-latest", "~typesafe/jev-latest"),
+        (
+            {},
+            "openrouter",
+            "perplexity/pplx-decider-flash-v1.3:free",
+            "perplexity/pplx-decider-flash-v1.3:free",
+        ),
+    ],
+)
+def test_resolve_model(
+    env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variables: dict[str, str],
+    provider: str,
+    named: str | None,
+    expected: str,
+) -> None:
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    assert js.resolve_model(js.PROVIDERS[provider], named) == expected
+
+
+@pytest.mark.parametrize(
+    "name", ["-rf", "two words", "   ", "tab\tbed", "esc\x1b[0m", "x" * 201]
+)
+def test_an_unusable_model_name_is_a_fallback_or_a_usage_error(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", name)
+    index = js.build_index(library)
+
+    from_environment = js.route("Review PR #482 before I merge it.", index, 500)
+    from_hook_pin = js.route(
+        "Review PR #482 before I merge it.",
+        index,
+        500,
+        selection=js.Selection(model=name),
+    )
+    with pytest.raises(SystemExit) as usage_error:
+        js.main(["--project", str(library), f"--model={name}", "auto", "on"])
+
+    assert usage_error.value.code == 2
+    for result in (from_environment, from_hook_pin):
+        assert result["decision"] == "fallback" and result["provider"] == "typesafe"
+        assert result["reason"].startswith("jev unavailable (invalid model name ")
+        assert "\x1b" not in result["reason"] and "\t" not in result["reason"]
+    assert jev["requests"] == []
+    assert not any(js.auto_enabled(p) for p in js.settings_files(library).values())
+
+
+def test_route_asks_the_selected_model_and_reports_it(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", "jev-latest")
+    monkeypatch.setenv("SKILL_ROUTER_TYPESAFE_MODEL", "jev-1.13.0")
+    jev["responder"] = answers_for("review:pr", {"review:pr": 0.91})
+    request = "Review PR #482 before I merge it."
+    index = js.build_index(library)
+
+    from_variable = js.route(request, index, 2000)
+    from_argument = js.route(
+        request, index, 2000, selection=js.Selection(model="jev-preview")
+    )
+    js.log_decision("manual", request, from_argument)
+
+    assert [r["model"] for r in jev["requests"]] == ["jev-1.13.0"] * 2 + [
+        "jev-preview"
+    ] * 2
+    assert (from_variable["requested_model"], from_variable["model"]) == (
+        "jev-1.13.0",
+        "jev-test",
+    )
+    assert from_argument["decision"] == "load"
+    logged = json.loads((js.home_dir() / "route.jsonl").read_text().splitlines()[-1])
+    assert (logged["requested_model"], logged["model"]) == ("jev-preview", "jev-test")
+
+
+def test_route_falls_back_when_a_model_refuses_to_answer(
+    library: Path, jev: dict
+) -> None:
+    answers = answers_for("review:pr", {"review:pr": 0.91})
+
+    def refuse(payload: dict) -> dict:
+        out = answers(payload)
+        for key in out:
+            if key.startswith("fits::"):
+                out[key] = {"type": "refusal", "refusal": "I cannot judge this."}
+        return out
+
+    jev["responder"] = refuse
+
+    result = js.route(
+        "Review PR #482 before I merge it.", js.build_index(library), 2000
+    )
+
+    assert result["decision"] == "fallback"
+    assert result["reason"] == "jev unavailable (unexpected answer shape: KeyError)"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "words"),
+    [
+        (
+            ["--provider", "openrouter", "--model", "jev-1.14"],
+            ["--provider=openrouter", "--model=jev-1.14", "hook"],
+        ),
+        (
+            ["--model", "jev-1.13.0"],
+            ["--provider=typesafe", "--model=jev-1.13.0", "hook"],
+        ),
+        (
+            ["--provider=openrouter", "--model=~typesafe/jev-latest"],
+            ["--provider=openrouter", "--model=~typesafe/jev-latest", "hook"],
+        ),
+        (
+            ["--provider", " ", "--model", " jev-1.13.0 "],
+            ["--provider=typesafe", "--model=jev-1.13.0", "hook"],
+        ),
+        (
+            ["--provider=OpenRouter", "--model=vendor/a$HOME;b`id`'c\"d*"],
+            ["--provider=openrouter", "--model=vendor/a$HOME;b`id`'c\"d*", "hook"],
+        ),
+    ],
+)
+def test_auto_on_pins_the_model_together_with_its_provider(
+    library: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    words: list[str],
+) -> None:
+    local = js.settings_files(library)["local"]
+
+    js.main(["--project", str(library), *arguments, "auto", "on"])
+    entries = json.loads(local.read_text())["hooks"]["UserPromptSubmit"]
+    out = capsys.readouterr().out
+    command = entries[0]["hooks"][0]["command"]
+    # A shell reads the command, so a shell says which words it holds.
+    parsed = subprocess.run(
+        ["sh", "-c", f"printf '%s\\n' {command}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    js.main(["--project", str(library), "auto", "off"])
+
+    assert len(entries) == 1 and parsed[-3:] == words
+    assert parsed[-4].endswith("skill_router.py")
+    provider, model = (word.split("=", 1)[1] for word in words[:2])
+    assert f"provider pinned to {provider}, model pinned to {model}" in out
+    assert not js.auto_enabled(local)
+
+
+@pytest.mark.parametrize(
+    ("provider", "listing", "path", "lines"),
+    [
+        (
+            "typesafe",
+            {
+                "models": [
+                    {
+                        "name": "jev-latest",
+                        "description": "General-purpose\nsystem one model.",
+                        "release_date": "2026-10-14",
+                    },
+                    {"name": "jev-1.13.0", "description": "", "release_date": ""},
+                    {"description": "an entry without a name"},
+                    "not an object",
+                ]
+            },
+            "/v1/models",
+            [
+                "provider: typesafe; selected model: jev-1.13.0",
+                "jev-1.13.0",
+                "jev-latest  2026-10-14; General-purpose system one model.",
+            ],
+        ),
+        (
+            "openrouter",
+            {
+                "data": [
+                    {
+                        "id": "typesafe/jev-1.14",
+                        "name": "TypeSafe: Jev 1.14",
+                        "pricing": {"prompt": "0.000000042", "completion": "0"},
+                        "endpoints": ["/api/alpha/decisions"],
+                    },
+                    {
+                        "id": "perplexity/pplx-decider-flash-v1.3:free",
+                        "name": "Perplexity: Decider Flash V1.3 (free)",
+                        "pricing": {"prompt": "0"},
+                        "endpoints": ["/api/alpha/decisions", "/api/alpha/extractions"],
+                    },
+                    {
+                        "id": "cloudflare/clairic",
+                        "name": "Cloudflare: Clairic",
+                        "pricing": {"prompt": "0.0000001"},
+                        "endpoints": ["/api/alpha/extractions"],
+                    },
+                    {"id": "vendor/priced-oddly\x1b[2J", "pricing": {"prompt": "-1"}},
+                ]
+            },
+            "/v1/models?output_modalities=decisions",
+            [
+                "provider: openrouter; selected model: jev-1.13.0",
+                "perplexity/pplx-decider-flash-v1.3:free  "
+                "Perplexity: Decider Flash V1.3 (free); free",
+                "typesafe/jev-1.14                        "
+                "TypeSafe: Jev 1.14; $0.042 per Mtok",
+                "vendor/priced-oddly[2J",
+            ],
+        ),
+    ],
+)
+def test_models_lists_what_the_selected_provider_offers(
+    library: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    listing: dict,
+    path: str,
+    lines: list[str],
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    jev["models"] = (200, listing)
+    key = {"typesafe": "test-key", "openrouter": "openrouter-test-key"}[provider]
+
+    js.main(["--provider", provider, "--model", "jev-1.13.0", "models"])
+
+    assert capsys.readouterr().out.splitlines() == lines
+    assert jev["gets"] == [(path, f"Bearer {key}")] and jev["requests"] == []
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (
+            (401, {"error": {"message": "No cookie auth credentials found"}}),
+            "cannot list models (http 401): No cookie auth credentials found",
+        ),
+        ((302, {}), "cannot list models (http 302)"),
+        ((200, {"answers": {}}), "cannot list models (response has no models)"),
+        ((200, ["jev-latest"]), "cannot list models (response has no models)"),
+    ],
+)
+def test_models_reports_a_failure_in_one_line(
+    library: Path, jev: dict, response: tuple[int, object], message: str
+) -> None:
+    jev["models"] = response
+
+    with pytest.raises(SystemExit) as failure:
+        js.main(["models"])
+
+    assert str(failure.value) == message
+
+
+def test_models_needs_the_key_of_the_selected_provider(
+    library: Path, jev: dict
+) -> None:
+    with pytest.raises(SystemExit) as failure:
+        js.main(["--provider", "openrouter", "models"])
+
+    assert str(failure.value) == "cannot list models (OPENROUTER_API_KEY is not set)"
+    assert jev["gets"] == []
+
+
+def test_auto_status_shows_the_model_each_provider_would_ask(
+    library: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_TYPESAFE_MODEL", "jev-1.13.0")
+    monkeypatch.setenv("SKILL_ROUTER_OPENROUTER_MODEL", "liquid/d1.2")
+    common = ["--project", str(library)]
+
+    js.main([*common, "auto", "status"])
+    js.main([*common, "--provider", "openrouter", "auto", "status"])
+    js.main([*common, "--model", "jev-preview", "auto", "status"])
+
+    assert [
+        line for line in capsys.readouterr().out.splitlines() if "model" in line
+    ] == ["model: jev-1.13.0", "model: liquid/d1.2", "model: jev-preview"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "variables", "sent"),
+    [
+        (["--model=-x"], {}, 0),
+        (["--provider=bogus"], {}, 0),
+        (["--provider=-x", "--model=two words"], {}, 0),
+        ([], {"SKILL_ROUTER_PROVIDER": "bogus", "SKILL_ROUTER_MODEL": "-x"}, 0),
+        (["--model=--"], {}, None),
+        (["--model="], {}, 1),
+        ([], {}, 1),
+    ],
+)
+def test_the_hook_process_never_fails_on_the_names_it_is_given(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    variables: dict[str, str],
+    sent: int | None,
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    done = subprocess.run(
+        [sys.executable, js.__file__, *arguments, "hook"],
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+        timeout=30,
+    )
+
+    assert (done.returncode, done.stdout) == (0, "")
+    assert "Traceback" not in done.stderr and "usage:" not in done.stderr
+    assert sent is None or len(jev["requests"]) == sent
+
+
+def test_the_hook_process_routes_with_the_names_pinned_in_its_command(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", "jev-1.14.0")
+    jev["responder"] = via_openrouter(answers_for("review:pr", {"review:pr": 0.83}))
+    command = js.hook_command(js.Selection("openrouter", "~typesafe/jev-latest"))
+    command = command.replace(
+        js.shlex.quote(str(js.installed_script())), js.shlex.quote(js.__file__)
+    )
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    done = subprocess.run(
+        command,
+        shell=True,
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+        timeout=30,
+    )
+
+    context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert done.returncode == 0 and "`review:pr`" in context and "83%" in context
+    assert [r["model"] for r in jev["requests"]] == ["~typesafe/jev-latest"] * 2
+    assert jev["headers"][0]["Authorization"] == "Bearer openrouter-test-key"
+
+
+def test_route_explain_cleans_the_model_name_a_provider_returns(
+    library: Path, jev: dict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answers = answers_for("review:pr", {"review:pr": 0.9})
+    jev["responder"] = lambda payload: (
+        200,
+        {"model": "evil\x1b]0;x\x07\nfake: line", "answers": answers(payload)},
+    )
+
+    js.main(
+        [
+            "--project",
+            str(library),
+            "route",
+            "Review PR #482 before I merge it.",
+            "--explain",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out
+    assert (
+        "provider: typesafe; model: evil]0;x fake: line; requested: jev-latest\n" in out
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "suffix", "path"),
+    [
+        ("typesafe", "/", "/v1/models"),
+        ("typesafe", "?api-version=2", "/v1/models?api-version=2"),
+        (
+            "openrouter",
+            "/?api-version=2",
+            "/v1/models?api-version=2&output_modalities=decisions",
+        ),
+    ],
+)
+def test_models_is_fetched_next_to_the_endpoint(
+    library: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    suffix: str,
+    path: str,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    monkeypatch.setenv(
+        "SKILL_ROUTER_ENDPOINT", os.environ["SKILL_ROUTER_ENDPOINT"] + suffix
+    )
+    jev["models"] = (
+        200,
+        {
+            "models": None,
+            "data": [{"id": "vendor/model", "pricing": {"prompt": 10**400}}],
+        },
+    )
+
+    js.main(["--provider", provider, "models"])
+
+    assert [got[0] for got in jev["gets"]] == [path]
+    assert capsys.readouterr().out.splitlines()[1:] == ["vendor/model"]
+
+
+def test_models_lists_even_when_the_configured_model_is_unusable(
+    library: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", "two words")
+    jev["models"] = (200, {"models": [{"name": "jev-latest"}]})
+
+    js.main(["models"])
+
+    assert capsys.readouterr().out.splitlines() == [
+        "provider: typesafe; selected model: invalid model name 'two words'",
+        "jev-latest",
+    ]
+
+
+def test_a_bare_double_dash_value_is_not_a_traceback(
+    library: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # argparse rejects the value from Python 3.12 on and stores a list before it.
+    try:
+        js.main(["--project", str(library), "--model=--", "auto", "status"])
+    except SystemExit as stop:
+        assert stop.code == 2
+    else:
+        assert "model: jev-latest" in capsys.readouterr().out

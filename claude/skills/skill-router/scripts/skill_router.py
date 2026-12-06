@@ -4,8 +4,10 @@
 
 Jev (TypeSafe's System One model) answers typed questions only: it ranks the skill
 directory and scores the top candidates. Every decision (threshold, fallback, what
-gets loaded) is made in this file. The only network call is POST /v1/systemone, and
-nothing Jev returns is executed: a Choice can only name an option that was sent.
+gets loaded) is made in this file. Routing sends POST /v1/systemone to TypeSafe or
+to OpenRouter (which serves the same wire format); the `models` command sends one
+GET for the provider's model list. Nothing a model returns is executed: a Choice
+can only name an option that was sent.
 
 Standard library only, so the UserPromptSubmit hook starts in tens of milliseconds
 and runs under any python3 (3.9+).
@@ -17,6 +19,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -29,7 +32,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 # Bump when the scan or the index layout changes, so cached indexes are rebuilt.
 INDEX_VERSION = 2
@@ -46,8 +49,10 @@ REQUEST_CHARS = 4000
 SHORTLIST_SINGLE = 3
 SHORTLIST_PER_GROUP = 2
 DEFAULT_TIMEOUT_MS = 2000
-DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 DEFAULT_MODEL = "jev-latest"
+MODEL_CHARS = 200
+MODELS_TIMEOUT_MS = 10_000
+ERROR_CHARS = 120
 HOOK_TIMEOUT_SECONDS = 5
 LOG_MAX_BYTES = 1 << 20
 SKIPPED_SOURCES = {"system", "loop_wakeup", "schedule_wakeup", "poll_event"}
@@ -198,7 +203,56 @@ DEFAULT_CASES: tuple[tuple[str, str], ...] = (
 
 
 class JevError(Exception):
-    """A Jev request failed, timed out, or returned an unusable body."""
+    """A Jev request failed, timed out, or returned an unusable body.
+
+    `detail` is the provider's own message. It is shown with the result and kept
+    out of the log, because a provider may quote the request in it.
+    """
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(reason)
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Provider:
+    """A service that serves the System One wire format."""
+
+    name: str
+    key_env: str
+    endpoint: str
+    models_query: str = ""
+
+    @property
+    def model_env(self) -> str:
+        """Return the variable that names the model for this provider only."""
+        return f"SKILL_ROUTER_{self.name.upper()}_MODEL"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The provider and model a caller named; None leaves one to the environment."""
+
+    provider: str | None = None
+    model: str | None = None
+
+
+# In the order they are tried when no provider is named: a workspace that already
+# has a TypeSafe key keeps calling TypeSafe after an OpenRouter key is added.
+PROVIDERS: dict[str, Provider] = {
+    provider.name: provider
+    for provider in (
+        Provider(
+            "typesafe", "TYPESAFE_API_KEY", "https://api.typesafe.ai/v1/systemone"
+        ),
+        Provider(
+            "openrouter",
+            "OPENROUTER_API_KEY",
+            "https://openrouter.ai/api/v1/systemone",
+            "output_modalities=decisions",
+        ),
+    )
+}
 
 
 @dataclass
@@ -619,15 +673,167 @@ def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
         raise
 
 
+def resolve_provider(name: str | None = None) -> Provider:
+    """Return the provider to call.
+
+    A name (the argument, else SKILL_ROUTER_PROVIDER) wins. Without one, the first
+    provider whose API key is set is used, and the first provider when none is.
+    """
+    name = (name or os.environ.get("SKILL_ROUTER_PROVIDER") or "").strip().lower()
+    if name:
+        if name not in PROVIDERS:
+            raise JevError(
+                f"unknown provider {name[:32]!r}, expected {' or '.join(PROVIDERS)}"
+            )
+        return PROVIDERS[name]
+    known = list(PROVIDERS.values())
+    return next((p for p in known if os.environ.get(p.key_env)), known[0])
+
+
+def check_model(name: str) -> str:
+    """Return a model name that can be sent and written into a hook command."""
+    name = name.strip()
+    if (
+        not name
+        or name.startswith("-")
+        or len(name) > MODEL_CHARS
+        or any(c.isspace() or not c.isprintable() for c in name)
+    ):
+        raise JevError(f"invalid model name {name[:32]!r}")
+    return name
+
+
+def resolve_model(provider: Provider, name: str | None = None) -> str:
+    """Return the model to ask at a provider.
+
+    A name (the argument) wins, then the provider's own variable, then
+    SKILL_ROUTER_MODEL, then the default alias. The providers spell the same
+    version differently, which is why each has a variable of its own.
+    """
+    return check_model(
+        name
+        or os.environ.get(provider.model_env)
+        or os.environ.get("SKILL_ROUTER_MODEL")
+        or DEFAULT_MODEL
+    )
+
+
+def printable(text: str) -> str:
+    """Collapse whitespace and drop the characters a terminal would act on."""
+    return "".join(c for c in collapse(text) if c.isprintable())
+
+
+def error_message(body: object, secret: str) -> str:
+    """Return the one-line message of an error body, or '' when it has none.
+
+    OpenRouter reports `{"error": {"message": ...}}`; TypeSafe reports `detail` as
+    a string or as an object with a `message`. Nothing else of the body is kept.
+    The message is printed, so an echo of the API key is blanked and characters
+    that could drive a terminal are dropped.
+    """
+    if not isinstance(body, dict):
+        return ""
+    holder = body.get("error") or body.get("detail")
+    text = holder.get("message") if isinstance(holder, dict) else holder
+    if not isinstance(text, str):
+        return ""
+    return one_line(printable(text).replace(secret, "[redacted]"), ERROR_CHARS)
+
+
+def _price(per_token: object) -> str:
+    if isinstance(per_token, bool) or not isinstance(per_token, (str, int, float)):
+        return ""
+    try:
+        amount = float(per_token) * 1_000_000
+    except (ValueError, OverflowError):
+        return ""
+    if not math.isfinite(amount) or amount < 0:
+        return ""
+    return "free" if amount == 0 else f"${amount:g} per Mtok"
+
+
+def model_rows(body: object) -> list[tuple[str, str]] | None:
+    """Read a model listing in either provider's shape as (name, note) pairs.
+
+    TypeSafe lists `models`, each with a name, a release date and a description.
+    OpenRouter lists `data`, each with an id, a display name, a price per input
+    token and the APIs that serve it; a model no Decisions API serves cannot answer
+    the router's questions and is left out. None when the body is neither shape.
+    """
+    if not isinstance(body, dict):
+        return None
+    items = body.get("models")
+    if not isinstance(items, list):
+        items = body.get("data")
+    if not isinstance(items, list):
+        return None
+    rows: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("id"), str):
+            apis = item.get("endpoints")
+            if isinstance(apis, list) and not any(
+                str(api).endswith("/decisions") for api in apis
+            ):
+                continue
+            pricing = item.get("pricing")
+            price = _price(pricing.get("prompt") if isinstance(pricing, dict) else None)
+            notes = [str(item.get("name") or ""), price]
+            name = item["id"]
+        elif isinstance(item.get("name"), str):
+            notes = [str(item.get(k) or "") for k in ("release_date", "description")]
+            name = item["name"]
+        else:
+            continue
+        note = "; ".join(printable(part) for part in notes if part)
+        rows.append((printable(name), one_line(note)))
+    return sorted(rows)
+
+
+def _total(values: list[object]) -> float | None:
+    """Add up the finite numbers in `values`; None when there is no usable sum."""
+    amounts = []
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            amount = float(value)
+        except OverflowError:
+            continue
+        if math.isfinite(amount):
+            amounts.append(amount)
+    total = sum(amounts)
+    return total if amounts and math.isfinite(total) else None
+
+
+def usage_totals(bodies: list[dict]) -> dict:
+    """Sum the input tokens of some responses, and their cost where one is given.
+
+    OpenRouter adds `usage.cost` in USD to every response; TypeSafe does not. A
+    figure that is not a finite number is left out: the totals are reporting, and
+    must not turn a decided route into a fallback.
+    """
+    usages = [b["usage"] for b in bodies if isinstance(b.get("usage"), dict)]
+    tokens = _total([u.get("input_tokens") for u in usages])
+    cost = _total([u.get("cost") for u in usages])
+    totals: dict = {"tokens": int(tokens or 0)}
+    if cost is not None:
+        totals["cost"] = round(cost, 9)
+    return totals
+
+
 class Jev:
-    """A keep-alive connection to the System One endpoint, bounded by a deadline.
+    """A keep-alive connection to a System One endpoint, bounded by a deadline.
 
     The verification request reuses the connection the ranking request opened,
     which saves a second TLS handshake on every route.
     """
 
-    def __init__(self, deadline: float) -> None:
+    def __init__(self, deadline: float, provider: Provider, model: str) -> None:
         self.deadline = deadline
+        self.provider = provider
+        self.model = model
         self.conn: http.client.HTTPConnection | None = None
 
     def close(self) -> None:
@@ -636,22 +842,56 @@ class Jev:
             self.conn.close()
             self.conn = None
 
+    def endpoint(self) -> SplitResult:
+        """Return the System One URL, which SKILL_ROUTER_ENDPOINT replaces."""
+        return urlsplit(
+            os.environ.get("SKILL_ROUTER_ENDPOINT") or self.provider.endpoint
+        )
+
     def ask(self, state: dict, questions: dict) -> dict:
         """Send one System One request and return the parsed response body."""
-        key = os.environ.get("TYPESAFE_API_KEY")
+        payload = {"model": self.model, "state": state, "questions": questions}
+        body, detail = self._exchange("POST", self.endpoint(), payload)
+        if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
+            raise JevError("response has no answers", detail)
+        return body
+
+    def models(self) -> list[tuple[str, str]]:
+        """Return the provider's models as (name, one-line note) pairs.
+
+        The list lives next to the System One endpoint, at `models` in place of
+        the last path segment, and keeps a query string the endpoint carries.
+        """
+        url = self.endpoint()
+        queries = [q for q in (url.query, self.provider.models_query) if q]
+        url = url._replace(
+            path=url.path.rstrip("/").rsplit("/", 1)[0] + "/models",
+            query="&".join(queries),
+        )
+        body, detail = self._exchange("GET", url, None)
+        rows = model_rows(body)
+        if rows is None:
+            raise JevError("response has no models", detail)
+        return rows
+
+    def _exchange(
+        self, method: str, url: SplitResult, payload: dict | None
+    ) -> tuple[object, str]:
+        """Send one request with the provider's key.
+
+        Returns the JSON body of a 200 response and the provider's message in it,
+        if any. A redirect is an error, so the key reaches no host but `url`'s.
+        """
+        key = os.environ.get(self.provider.key_env)
         if not key:
-            raise JevError("TYPESAFE_API_KEY is not set")
-        url = urlsplit(os.environ.get("SKILL_ROUTER_ENDPOINT") or DEFAULT_ENDPOINT)
+            raise JevError(f"{self.provider.key_env} is not set")
         factory = (
             http.client.HTTPSConnection
             if url.scheme == "https"
             else http.client.HTTPConnection
         )
-        payload = {
-            "model": os.environ.get("SKILL_ROUTER_MODEL") or DEFAULT_MODEL,
-            "state": state,
-            "questions": questions,
-        }
+        target = (url.path or "/") + (f"?{url.query}" if url.query else "")
+        data = json.dumps(payload).encode() if payload is not None else None
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         for reused in (self.conn is not None, False):
             remaining = self.deadline - time.monotonic()
@@ -663,9 +903,7 @@ class Jev:
                 self.conn.timeout = remaining
                 if self.conn.sock is not None:
                     self.conn.sock.settimeout(remaining)
-                self.conn.request(
-                    "POST", url.path or "/", json.dumps(payload).encode(), headers
-                )
+                self.conn.request(method, target, data, headers)
                 response = self.conn.getresponse()
                 raw = response.read()
                 break
@@ -676,15 +914,16 @@ class Jev:
                 # connection once; a failure on a new connection is final.
                 if not reused:
                     raise JevError(f"transport: {type(error).__name__}") from error
-        if response.status != 200:
-            raise JevError(f"http {response.status}")
         try:
             body = json.loads(raw)
-        except ValueError as error:
-            raise JevError("response is not JSON") from error
-        if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
-            raise JevError("response has no answers")
-        return body
+        except (ValueError, RecursionError):
+            body = None
+        detail = error_message(body, key)
+        if response.status != 200:
+            raise JevError(f"http {response.status}", detail)
+        if body is None:
+            raise JevError("response is not JSON")
+        return body, detail
 
 
 def rank_questions(names: list[str], by_name: dict[str, dict], gate: bool) -> dict:
@@ -762,8 +1001,7 @@ def decide(
     }
 
 
-def _route(request: str, index: dict, deadline: float, use_gate: bool) -> dict:
-    clients = [Jev(deadline) for _ in index["groups"]]
+def _route(request: str, index: dict, clients: list[Jev], use_gate: bool) -> dict:
     try:
         return _ask_and_decide(request, index, clients, use_gate)
     finally:
@@ -779,7 +1017,7 @@ def _ask_and_decide(
     deadline = clients[0].deadline
     state = {"request": request[:REQUEST_CHARS]}
     answers: list[dict | None] = [None] * len(groups)
-    errors: list[str] = []
+    errors: list[JevError] = []
 
     def rank(i: int) -> None:
         try:
@@ -787,7 +1025,7 @@ def _ask_and_decide(
                 state, rank_questions(groups[i], by_name, i == 0)
             )
         except JevError as error:
-            errors.append(str(error))
+            errors.append(error)
 
     threads = [
         threading.Thread(target=rank, args=(i,), daemon=True)
@@ -799,9 +1037,8 @@ def _ask_and_decide(
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
     if errors or any(a is None for a in answers):
-        raise JevError(errors[0] if errors else "timeout")
+        raise errors[0] if errors else JevError("timeout")
     bodies = [a for a in answers if a is not None]
-    tokens = sum(b.get("usage", {}).get("input_tokens", 0) for b in bodies)
     first = bodies[0]["answers"]
     gates = {
         k[6:]: float(v["noul"]) for k, v in first.items() if k.startswith("gate::")
@@ -829,7 +1066,7 @@ def _ask_and_decide(
             "skill": None,
             "confidence": None,
             "reason": "request does not call for a skill",
-            "tokens": tokens,
+            **usage_totals(bodies),
             "candidates": [{"name": n, "rank": round(p, 3)} for n, p in ranked.items()],
         }
     shortlist = sorted(ranked, key=lambda n: ranked[n], reverse=True)
@@ -838,11 +1075,10 @@ def _ask_and_decide(
         n: float(p) for n, p in second["answers"]["which"]["probabilities"].items()
     }
     fits = {n: float(second["answers"][f"fits::{n}"]["noul"]) for n in shortlist}
-    tokens += second.get("usage", {}).get("input_tokens", 0)
     return {
         **result,
         **decide(which, fits),
-        "tokens": tokens,
+        **usage_totals([*bodies, second]),
         "candidates": [
             {
                 "name": n,
@@ -855,30 +1091,56 @@ def _ask_and_decide(
     }
 
 
-def route(request: str, index: dict, timeout_ms: int, use_gate: bool = True) -> dict:
+def _unavailable(error: JevError) -> dict:
+    result = {
+        "decision": "fallback",
+        "skill": None,
+        "confidence": None,
+        "reason": f"jev unavailable ({error})",
+    }
+    if error.detail:
+        result["detail"] = error.detail
+    return result
+
+
+def route(
+    request: str,
+    index: dict,
+    timeout_ms: int,
+    use_gate: bool = True,
+    selection: Selection | None = None,
+) -> dict:
     """Route one request; any failure or overrun becomes a fallback result."""
     started = time.monotonic()
+    selection = selection or Selection()
+    try:
+        chosen = resolve_provider(selection.provider)
+    except JevError as error:
+        return {**_unavailable(error), "ms": 0}
+    try:
+        model = resolve_model(chosen, selection.model)
+    except JevError as error:
+        return {**_unavailable(error), "provider": chosen.name, "ms": 0}
+    deadline = started + timeout_ms / 1000
     box: dict = {}
 
     def run() -> None:
         try:
-            box["result"] = _route(
-                request, index, started + timeout_ms / 1000, use_gate
-            )
+            clients = [Jev(deadline, chosen, model) for _ in index["groups"]]
+            box["result"] = _route(request, index, clients, use_gate)
         except JevError as error:
-            box["error"] = str(error)
-        except (KeyError, TypeError, ValueError) as error:
-            box["error"] = f"unexpected answer shape: {type(error).__name__}"
+            box["error"] = error
+        # Whatever an endpoint returns, the route has to end as a fallback: an
+        # exception that escaped here would print a traceback from the hook.
+        except Exception as error:
+            box["error"] = JevError(f"unexpected answer shape: {type(error).__name__}")
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     worker.join(timeout_ms / 1000)
-    result = box.get("result") or {
-        "decision": "fallback",
-        "skill": None,
-        "confidence": None,
-        "reason": f"jev unavailable ({box.get('error', 'timeout')})",
-    }
+    result = box.get("result") or _unavailable(box.get("error") or JevError("timeout"))
+    result["provider"] = chosen.name
+    result["requested_model"] = model
     result["ms"] = int((time.monotonic() - started) * 1000)
     return result
 
@@ -900,6 +1162,9 @@ def log_decision(mode: str, request: str, result: dict) -> None:
                 "reason",
                 "ms",
                 "tokens",
+                "cost",
+                "provider",
+                "requested_model",
                 "model",
                 "groups",
             )
@@ -916,6 +1181,12 @@ def log_decision(mode: str, request: str, result: dict) -> None:
         pass
 
 
+def shown_reason(result: dict) -> str:
+    """Return the reason of a result with the provider's message, for display."""
+    detail = result.get("detail")
+    return f"{result['reason']}: {detail}" if detail else result["reason"]
+
+
 def format_result(result: dict) -> str:
     """Render a routing result as the three lines an agent or a person reads."""
     confidence = result.get("confidence")
@@ -924,7 +1195,7 @@ def format_result(result: dict) -> str:
         shown += f" (best candidate: {result['candidate']})"
     return (
         f"skill: {result.get('skill') or 'None'}\nconfidence: {shown}\n"
-        f"decision: {result['decision']} ({result['reason']}; "
+        f"decision: {result['decision']} ({shown_reason(result)}; "
         f"{result.get('ms', 0)} ms)"
     )
 
@@ -941,7 +1212,9 @@ def hook_context(result: dict) -> str:
     )
 
 
-def run_hook(stdin_text: str, timeout_ms: int) -> str:
+def run_hook(
+    stdin_text: str, timeout_ms: int, selection: Selection | None = None
+) -> str:
     """Handle one UserPromptSubmit event; return the JSON to print, or ''."""
     try:
         event = json.loads(stdin_text)
@@ -953,7 +1226,7 @@ def run_hook(stdin_text: str, timeout_ms: int) -> str:
     project = project_dir(
         event.get("cwd") if not os.environ.get("CLAUDE_PROJECT_DIR") else None
     )
-    result = route(prompt, load_index(project), timeout_ms)
+    result = route(prompt, load_index(project), timeout_ms, selection=selection)
     log_decision("auto", prompt, result)
     if result["decision"] != "load":
         return ""
@@ -984,12 +1257,22 @@ def install() -> Path:
     return target
 
 
-def hook_command() -> str:
-    """Return the shell command registered for the UserPromptSubmit hook."""
+def hook_command(selection: Selection | None = None) -> str:
+    """Return the shell command registered for the UserPromptSubmit hook.
+
+    A provider and a model named here are pinned in the command, so the hook does
+    not depend on the environment of the process that runs it.
+    """
     # The python3 on PATH is a stable link; sys.executable can be a versioned path
     # that disappears on the next interpreter upgrade.
     python = shutil.which("python3") or sys.executable
-    return f"{shlex.quote(python)} {shlex.quote(str(installed_script()))} hook"
+    selection = selection or Selection()
+    words = [python, str(installed_script())]
+    if selection.provider:
+        words.append(f"--provider={selection.provider}")
+    if selection.model:
+        words.append(f"--model={selection.model}")
+    return " ".join(shlex.quote(word) for word in [*words, "hook"])
 
 
 def _is_router_entry(entry: object) -> bool:
@@ -1013,7 +1296,7 @@ def auto_enabled(path: Path) -> bool:
     return any(_is_router_entry(e) for e in entries)
 
 
-def set_auto(path: Path, enable: bool) -> bool:
+def set_auto(path: Path, enable: bool, selection: Selection | None = None) -> bool:
     """Add or remove the router hook in one settings file; True when it changed."""
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     try:
@@ -1021,7 +1304,7 @@ def set_auto(path: Path, enable: bool) -> bool:
     except ValueError as error:
         raise SystemExit(
             f"{path} is not strict JSON ({error}); edit it by hand: add "
-            f"a UserPromptSubmit command hook running: {hook_command()}"
+            f"a UserPromptSubmit command hook running: {hook_command(selection)}"
         ) from error
     if not isinstance(data, dict):
         raise SystemExit(f"{path} does not hold a JSON object")
@@ -1033,7 +1316,7 @@ def set_auto(path: Path, enable: bool) -> bool:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": hook_command(),
+                        "command": hook_command(selection),
                         "timeout": HOOK_TIMEOUT_SECONDS,
                     }
                 ]
@@ -1114,7 +1397,8 @@ def validation_report(cases: list[dict], results: list[dict], index: dict) -> st
         )
         if verdict.startswith("fail"):
             details.append(
-                f"\nCase {i} ({verdict}): {result['reason']}; gate {result.get('gate')}"
+                f"\nCase {i} ({verdict}): {shown_reason(result)}; "
+                f"gate {result.get('gate')}"
             )
             for cand in result.get("candidates", []):
                 details.append(
@@ -1138,6 +1422,9 @@ def validation_report(cases: list[dict], results: list[dict], index: dict) -> st
         f"latency median {times[len(times) // 2]} ms, max {times[-1]} ms; "
         f"tokens {sum(r.get('tokens') or 0 for r in results)}"
     )
+    costs = [r["cost"] for r in results if r.get("cost") is not None]
+    if costs:
+        summary += f"; cost ${sum(costs):.6f}"
     expected = ["\nExpected answers, fixed before routing:"] + [
         f"  {i}: {'not set' if c.get('accept') is None else c['accept'] or ['None']}"
         for i, c in enumerate(cases, 1)
@@ -1166,6 +1453,45 @@ def describe_index(index: dict) -> str:
     )
 
 
+def status_lines(selection: Selection) -> list[str]:
+    """Describe the provider, model and key this environment selects."""
+    try:
+        chosen = resolve_provider(selection.provider)
+    except JevError as error:
+        return [f"provider: {error}"]
+    try:
+        model = resolve_model(chosen, selection.model)
+    except JevError as error:
+        model = str(error)
+    has_key = bool(os.environ.get(chosen.key_env))
+    return [
+        f"provider: {chosen.name}",
+        f"model: {model}",
+        f"api key: {'present' if has_key else 'MISSING'} ({chosen.key_env})",
+    ]
+
+
+def list_models(selection: Selection, timeout_ms: int) -> str:
+    """Fetch and render the models of the selected provider."""
+    chosen = resolve_provider(selection.provider)
+    # Listing asks no model, so an unusable name is reported, not fatal: the list
+    # is what the caller needs in order to pick a usable one.
+    try:
+        selected = resolve_model(chosen, selection.model)
+    except JevError as error:
+        selected = str(error)
+    client = Jev(time.monotonic() + timeout_ms / 1000, chosen, DEFAULT_MODEL)
+    try:
+        rows = client.models()
+    finally:
+        client.close()
+    width = max((len(name) for name, _ in rows), default=0)
+    return "\n".join(
+        [f"provider: {chosen.name}; selected model: {selected}"]
+        + [f"{name.ljust(width)}  {note}".rstrip() for name, note in rows]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = argparse.ArgumentParser(prog="skill_router.py", description=__doc__)
@@ -1174,6 +1500,18 @@ def main(argv: list[str] | None = None) -> int:
         "--timeout-ms",
         type=int,
         default=int(os.environ.get("SKILL_ROUTER_TIMEOUT_MS") or DEFAULT_TIMEOUT_MS),
+    )
+    parser.add_argument(
+        "--provider",
+        metavar="{" + ",".join(PROVIDERS) + "}",
+        help="who serves Jev (default: SKILL_ROUTER_PROVIDER, else the first "
+        "provider whose API key is set)",
+    )
+    parser.add_argument(
+        "--model",
+        metavar="NAME",
+        help="model to ask (default: SKILL_ROUTER_<PROVIDER>_MODEL, else "
+        f"SKILL_ROUTER_MODEL, else {DEFAULT_MODEL}); `models` lists the names",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="install the script, build the index, report status")
@@ -1189,12 +1527,29 @@ def main(argv: list[str] | None = None) -> int:
     auto = sub.add_parser("auto", help="switch automatic routing")
     auto.add_argument("state", choices=["on", "off", "status"])
     auto.add_argument("--scope", choices=["local", "project", "user"])
+    sub.add_parser("models", help="list the models of the selected provider")
     sub.add_parser("hook", help="UserPromptSubmit hook entry point")
     args = parser.parse_args(argv)
     project = project_dir(args.project)
+    # Before Python 3.12 argparse stores a list for a value that is exactly "--".
+    provider = args.provider.strip() if isinstance(args.provider, str) else ""
+    model = args.model if isinstance(args.model, str) else None
+    selection = Selection(provider or None, model)
 
+    # The names are checked here, not by argparse: a usage error exits with status
+    # 2, which a UserPromptSubmit hook reports by blocking the prompt. The hook
+    # routes with whatever names it was given and falls back when one is unusable.
+    # Every other command works with the names as they will be sent.
+    if args.command != "hook":
+        try:
+            selection = Selection(
+                resolve_provider(provider).name if provider else None,
+                check_model(model) if model is not None else None,
+            )
+        except JevError as error:
+            parser.error(str(error))
     if args.command == "hook":
-        output = run_hook(sys.stdin.read(), args.timeout_ms)
+        output = run_hook(sys.stdin.read(), args.timeout_ms, selection)
         if output:
             print(output, flush=True)
         os._exit(0)
@@ -1212,7 +1567,9 @@ def main(argv: list[str] | None = None) -> int:
             if not args.domain or skill["domain"] == args.domain:
                 print(f"{skill['name']} [{skill['domain']}]: {skill['desc']}")
     elif args.command == "route":
-        result = route(args.request, load_index(project), args.timeout_ms)
+        result = route(
+            args.request, load_index(project), args.timeout_ms, selection=selection
+        )
         log_decision("manual", args.request, result)
         print(
             json.dumps(result, ensure_ascii=False)
@@ -1220,6 +1577,20 @@ def main(argv: list[str] | None = None) -> int:
             else format_result(result)
         )
         if args.explain and not args.json:
+            # The model name comes from the response, so it is cleaned like
+            # every other text a provider sends before it reaches the terminal.
+            served = [
+                f"{k}: {printable(str(result[k]))}"
+                for k in ("provider", "model")
+                if result.get(k)
+            ]
+            requested = result.get("requested_model")
+            if requested and requested != result.get("model"):
+                served.append(f"requested: {requested}")
+            if result.get("cost") is not None:
+                served.append(f"cost: ${result['cost']:.6f}")
+            if served:
+                print("; ".join(served))
             print(f"gate: {result.get('gate')}")
             for candidate in result.get("candidates", []):
                 print(f"  {candidate}")
@@ -1228,29 +1599,53 @@ def main(argv: list[str] | None = None) -> int:
         cases = load_cases(
             Path(args.cases) if args.cases else home_dir() / "validation-cases.json"
         )
-        results = [route(c["request"], index, args.timeout_ms) for c in cases]
+        results = [
+            route(c["request"], index, args.timeout_ms, selection=selection)
+            for c in cases
+        ]
         print(validation_report(cases, results, index))
+    elif args.command == "models":
+        try:
+            print(list_models(selection, max(args.timeout_ms, MODELS_TIMEOUT_MS)))
+        except JevError as error:
+            detail = f": {error.detail}" if error.detail else ""
+            raise SystemExit(f"cannot list models ({error}){detail}") from error
     elif args.command == "auto":
         files = settings_files(project)
         if args.state != "status":
             enable = args.state == "on"
+            pin = selection
+            if enable and pin.model and not pin.provider:
+                # A model name is spelled per provider, so a hook that pins one
+                # must not be left to pick another provider from its environment.
+                try:
+                    pin = Selection(resolve_provider().name, pin.model)
+                except JevError as error:
+                    parser.error(str(error))
             if enable:
                 install()
             # "on" writes one scope (local unless named); "off" without a scope
             # clears every scope, so one command always stops the routing.
             scopes = [args.scope or "local"] if args.scope or enable else list(files)
             for scope in scopes:
-                changed = set_auto(files[scope], enable)
+                changed = set_auto(files[scope], enable, pin)
                 if changed or args.scope or enable:
+                    pinned = "".join(
+                        f", {kind} pinned to {value}"
+                        for kind, value in (
+                            ("provider", pin.provider),
+                            ("model", pin.model),
+                        )
+                        if enable and value
+                    )
                     print(
                         f"automatic routing {args.state} in {files[scope]} "
-                        f"({'updated' if changed else 'already set'}); applies to "
-                        f"sessions started after this change"
+                        f"({'updated' if changed else 'already set'}{pinned}); "
+                        f"applies to sessions started after this change"
                     )
         active = [scope for scope, path in files.items() if auto_enabled(path)]
         print(f"automatic routing: {'ON: ' + ', '.join(active) if active else 'OFF'}")
-        has_key = bool(os.environ.get("TYPESAFE_API_KEY"))
-        print(f"api key: {'present' if has_key else 'MISSING'}")
+        print("\n".join(status_lines(selection)))
     return 0
 
 
