@@ -16,6 +16,8 @@ several plausible ones, and none when nothing fits.
   are decided by one Python script, not by a prompt.
 - **Fails open.** A Jev error, a timeout or a missing API key yields a
   `fallback` result and the normal skill selection runs.
+- **Two providers.** Jev is called at TypeSafe or through OpenRouter, with the
+  same questions and the same decision.
 - **No dependencies.** Python 3.9+ standard library only.
 
 ## Contents
@@ -24,6 +26,8 @@ several plausible ones, and none when nothing fits.
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [Providers](#providers)
+- [Models](#models)
 - [Commands](#commands)
 - [Automatic mode](#automatic-mode)
 - [State directory](#state-directory)
@@ -39,8 +43,10 @@ several plausible ones, and none when nothing fits.
 
 ## How it works
 
-Routing takes two requests to `POST https://api.typesafe.ai/v1/systemone`. The
-design follows TypeSafe's
+Routing takes two requests to a System One endpoint:
+`POST https://api.typesafe.ai/v1/systemone`, or
+`POST https://openrouter.ai/api/v1/systemone` when
+[OpenRouter is the provider](#providers). The design follows TypeSafe's
 [Skill suggestion cookbook](https://docs.typesafe.ai/cookbooks/skill_suggestion.md).
 The state sent with both requests is `{"request": "<the user's words>"}`.
 
@@ -61,7 +67,7 @@ The result is decided by this table:
 | The request does not call for a skill (`action` < 0.30 and `named` < 0.50) | `None`. The second request is skipped. |
 | No candidate has `fits` >= 0.70 | `None`. |
 | One or more candidates have `fits` >= 0.70 | Load the one the verify `Choice` rates highest among them. |
-| Jev error, timeout, missing API key | `fallback`, with the reason. |
+| Jev error, timeout, missing API key, unknown provider | `fallback`, with the reason. |
 
 The reported confidence is the `fits` probability of the chosen skill: how
 likely it is that the skill does what the request asks. It is not the
@@ -83,7 +89,8 @@ group go to the verify request, which picks the final winner.
 ## Requirements
 
 - Python 3.9 or newer (`python3` on `PATH`)
-- A TypeSafe API key in the environment as `TYPESAFE_API_KEY`
+- A TypeSafe API key in the environment as `TYPESAFE_API_KEY`, or an
+  OpenRouter API key as `OPENROUTER_API_KEY`
 - Claude Code, for the skill itself and for automatic mode
 
 ## Installation
@@ -148,6 +155,7 @@ The output has this shape (the numbers are illustrative):
 skill: oh-my-claudecode:fix-ci
 confidence: 97%
 decision: load (match; 412 ms)
+provider: typesafe; model: jev-1.14.0; requested: jev-latest
 gate: {'action': 0.71, 'named': 0.42}
   {'name': 'oh-my-claudecode:fix-ci', 'rank': 0.93, 'which': 0.99, 'fits': 0.97}
   ...
@@ -172,6 +180,151 @@ On `decision: load` the agent loads that one skill, says so in one line
 `decision: fallback` it selects skills as usual. The `best candidate` printed on
 a fallback line is for diagnosis and is not loaded.
 
+## Providers
+
+Jev is served by TypeSafe and by OpenRouter, whose System One endpoint accepts
+the same request and returns the same response
+([OpenRouter's guide](https://openrouter.ai/docs/guides/community/typesafe-sdk)).
+The router sends the same two requests to either one.
+
+| Provider | API key | Endpoint | Billed by |
+|---|---|---|---|
+| `typesafe` | `TYPESAFE_API_KEY` | `https://api.typesafe.ai/v1/systemone` | TypeSafe |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1/systemone` | OpenRouter |
+
+The provider is chosen in this order:
+
+1. `--provider NAME` on the command line;
+2. `SKILL_ROUTER_PROVIDER` in the environment;
+3. the first provider in the table whose API key is set, so a machine that has
+   both keys keeps calling TypeSafe;
+4. `typesafe`, when neither key is set (the route then falls back with
+   `TYPESAFE_API_KEY is not set`).
+
+Route one request through OpenRouter:
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider openrouter route "Review PR #482 for correctness bugs before I merge it." --explain
+```
+
+Only the chosen provider's key is sent, and only to that provider's endpoint.
+The exception is `SKILL_ROUTER_ENDPOINT`: when it is set, the chosen provider's
+key goes to that address instead.
+
+A provider name the script does not know is handled in two ways. In
+`SKILL_ROUTER_PROVIDER`, or in a registered hook command, it is a fallback with
+the reason `unknown provider '<name>', expected typesafe or openrouter`, so a
+typo cannot block a prompt. Given as `--provider` to any other command it is a
+usage error and the command exits with status 2.
+
+Differences that are visible to you:
+
+- **Model names.** The two providers spell a pinned version differently, and
+  OpenRouter serves more models. See [Models](#models).
+- **Latency.** OpenRouter is one more hop. On 2026-12-06 the same request
+  from the same machine took 417 to 455 ms at TypeSafe (five routes) and 742 to
+  1,017 ms through OpenRouter (six routes), both inside the default 2000 ms
+  deadline.
+- **Cost.** OpenRouter returns the price of each call in `usage.cost`. The
+  router adds the two requests up and shows the sum in `route --explain`, in
+  the `validate` summary, in `--json` and in the log. TypeSafe reports tokens
+  only.
+- **Errors.** When a provider answers with an error, its own message follows
+  the reason, for example
+  `jev unavailable (http 400): Model typesafe/jev-1.14.0 does not exist`. The
+  message is printed, and returned by `--json` as `detail`. It is not written
+  to the log, because a provider may quote the request in it.
+
+## Models
+
+Both providers default to the alias `jev-latest`, which moves with releases.
+List the names a provider accepts:
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py models
+```
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider openrouter models
+```
+
+The output is one line per model, sorted by name, after a line that names the
+provider and the model currently selected. On 2026-12-06 the two commands
+printed (OpenRouter's 47 lines are shortened here):
+
+```
+provider: typesafe; selected model: jev-latest
+jev-latest   2026-10-22T02:00:00+00:00; The latest iteration of TypeSafe's System One Model: Jev
+jev-preview  2026-10-14T20:14:00+00:00; Preview the next version of Jev before it gets promoted to jev-latest. Most of the time this is the same as jev-latest
+```
+
+```
+provider: openrouter; selected model: jev-latest
+baseten/joey-1                              Baseten: Joey 1; $0.01 per Mtok
+liquid/d1.2                                 LiquidAI: d1.2; $0.02 per Mtok
+typesafe/jev-1.13                           TypeSafe: Jev 1.13; $0.042 per Mtok
+typesafe/jev-1.14                           TypeSafe: Jev 1.14; $0.042 per Mtok
+~typesafe/jev-latest                        TypeSafe: Jev Latest; $0.042 per Mtok
+```
+
+`models` needs the selected provider's API key. TypeSafe's list comes from
+`GET /v1/models`; OpenRouter's from its Models API, limited to the models one of
+its Decisions APIs serves, with the price per million input tokens.
+
+TypeSafe's list held only the two aliases for the account it was run with. The
+versioned names on [TypeSafe's model page](https://docs.typesafe.ai/models.md),
+`jev-1.14.0` and `jev-1.13.0`, are accepted although the list omits them.
+
+The model is chosen in this order:
+
+1. `--model NAME` on the command line;
+2. the provider's own variable, `SKILL_ROUTER_TYPESAFE_MODEL` or
+   `SKILL_ROUTER_OPENROUTER_MODEL`;
+3. `SKILL_ROUTER_MODEL`, which applies to either provider;
+4. `jev-latest`.
+
+The name is sent as written, without surrounding whitespace. An empty variable
+counts as not set; an empty `--model` is a usage error, except in a hook
+command, where it also counts as not set. A name that is longer than 200
+characters, starts with `-`, or contains whitespace or control characters is
+refused: as a usage error when given with `--model`, as a fallback when it
+comes from the environment or from a hook command.
+
+Route one request with a pinned version at each provider:
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider typesafe --model jev-1.13.0 route "Review PR #482 for correctness bugs before I merge it." --explain
+```
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider openrouter --model jev-1.13 route "Review PR #482 for correctness bugs before I merge it." --explain
+```
+
+What to know before choosing:
+
+- **The same version has two names.** TypeSafe calls it `jev-1.14.0`;
+  OpenRouter calls it `jev-1.14` or `typesafe/jev-1.14`. Each rejects the
+  other's spelling with HTTP 400, and then every route is a fallback. To pin a
+  version on a machine that uses both providers, set the two per-provider
+  variables and leave `SKILL_ROUTER_MODEL` unset.
+- **The answer names the model that served it.** TypeSafe resolves `jev-latest`
+  and `jev-preview` to a version such as `jev-1.14.0`; OpenRouter reports its
+  own name, such as `typesafe/jev-1.14-20261014`. `route --explain` prints that
+  name and, when it differs, the name that was asked for.
+- **OpenRouter serves decision models of other vendors.** Its System One
+  endpoint accepts them by their OpenRouter name, for example `liquid/d1.2`.
+  On 2026-12-06 `liquid/d1.2`, `perplexity/pplx-decider-flash-v1.3:free`,
+  `microsoft/microsoft-decision-1` and `baseten/joey-1` each answered both
+  requests and selected the expected skill for one request over a six-skill
+  test library. That shows the format is compatible; it says nothing about
+  their accuracy on a real library.
+- **The thresholds are Jev's.** The 0.70 load threshold, the gate thresholds
+  and the option and token limits were set for Jev. Another model's
+  probabilities are calibrated differently, so run `validate` with it before
+  relying on it. TypeSafe accepts Jev models only.
+- **Another vendor's model sends your data to that vendor.** See
+  [Privacy and cost](#privacy-and-cost).
+
 ## Commands
 
 All commands take the form
@@ -184,9 +337,10 @@ All commands take the form
 | `list [--domain D]` | Print the directory as `name [domain]: one-line purpose`. |
 | `route "<request>" [--explain] [--json]` | Route one request. `--explain` adds the gate values and candidate scores; `--json` prints the full result. |
 | `validate [--cases FILE]` | Route the validation cases and print a Markdown table with pass/fail. |
-| `auto on [--scope S]` | Register the `UserPromptSubmit` hook in one scope (`local` by default). |
+| `auto on [--scope S]` | Register the `UserPromptSubmit` hook in one scope (`local` by default). With `--provider` or `--model`, the hook command names them. |
 | `auto off [--scope S]` | Remove the hook. Without `--scope` it is removed from every scope. |
-| `auto status` | Print whether automatic routing is on, in which scopes, and whether the API key is present. |
+| `auto status` | Print whether automatic routing is on and in which scopes, the provider and model this environment selects, and whether the API key is present. |
+| `models` | List the models the selected provider offers. Needs that provider's API key. |
 | `hook` | The hook entry point. Reads a `UserPromptSubmit` event on stdin; not meant to be run by hand. |
 
 Global options, placed before the command:
@@ -195,9 +349,12 @@ Global options, placed before the command:
 |---|---|
 | `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR`, else the current directory. |
 | `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 2000. |
+| `--provider NAME` | `typesafe` or `openrouter`. Default: see [Providers](#providers). |
+| `--model NAME` | Model to ask. Default: see [Models](#models). |
 
 Every command exits 0 for a routing outcome, including a fallback, so callers
-can treat the output as advice.
+can treat the output as advice. `models` exits 1 when the list cannot be
+fetched, with the reason on one line.
 
 ## Automatic mode
 
@@ -272,6 +429,23 @@ untouched and the command prints the hook to add by hand.
 The change applies to sessions started after it. `/hooks` shows whether a
 running session has the hook.
 
+The hook chooses the provider and the model by the same rules as every other
+command, from the environment Claude Code runs it in. That environment can
+differ from the shell in which you ran `auto status`. To fix them regardless of
+it, name them when enabling:
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider openrouter --model jev-1.14 auto on
+```
+
+The registered command then ends in
+`--provider=openrouter --model=jev-1.14 hook`. A model is always written
+together with a provider, because its name is only valid there: with `--model`
+alone, the provider this shell selects is written too. Running `auto on`
+without the options writes the command without them again. The API key still
+has to be in the hook's environment; `env` in a Claude Code settings file is
+one place to set it.
+
 ## State directory
 
 Everything the router writes lives in one directory:
@@ -287,7 +461,7 @@ Everything the router writes lives in one directory:
 | `extra-skills.json` | you | Skills the file scan cannot see. A JSON array of `{"name": "...", "description": "..."}`. |
 | `overrides.json` | you | A JSON object keyed by skill name. A string replaces that skill's one-line description for routing; `null` removes the skill from the directory. |
 | `validation-cases.json` | `setup`, then you | The validation requests and their accepted answers. |
-| `route.jsonl` | `route`, `hook` | One line per decision: timestamp, mode, decision, skill, confidence, reason, latency, tokens, model, and a hash and length of the request. The request text is not stored. Halved when it passes 1 MiB. |
+| `route.jsonl` | `route`, `hook` | One line per decision: timestamp, mode, decision, skill, confidence, reason, latency, tokens, cost (when the provider reports one), provider, the model asked for, the model that answered, and a hash and length of the request. The request text and a provider's error message are not stored. Halved when it passes 1 MiB. |
 
 The index is rebuilt automatically when one of its inputs changes: a plugin
 registry, a settings file, a skills or commands directory, `extra-skills.json`
@@ -320,10 +494,14 @@ missing script.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `TYPESAFE_API_KEY` | (required) | Bearer token for the TypeSafe API. Read at call time; never printed or logged. |
+| `TYPESAFE_API_KEY` | (one of the two keys is required) | Bearer token for the TypeSafe API. Read at call time; never printed or logged. |
+| `OPENROUTER_API_KEY` | (one of the two keys is required) | Bearer token for OpenRouter. Read at call time; never printed or logged. |
+| `SKILL_ROUTER_PROVIDER` | the first provider whose key is set | `typesafe` or `openrouter`. See [Providers](#providers). |
 | `SKILL_ROUTER_TIMEOUT_MS` | `2000` | Deadline for a whole route, both requests included. Past it the result is a fallback. |
-| `SKILL_ROUTER_MODEL` | `jev-latest` | Model name or alias. The alias moves with releases; pin a version such as `jev-1.14.0` if you depend on exact scores. |
-| `SKILL_ROUTER_ENDPOINT` | `https://api.typesafe.ai/v1/systemone` | System One endpoint. Used by the tests to point at a local server. |
+| `SKILL_ROUTER_TYPESAFE_MODEL` | — | Model to ask at TypeSafe, for example `jev-1.14.0`. See [Models](#models). |
+| `SKILL_ROUTER_OPENROUTER_MODEL` | — | Model to ask at OpenRouter, for example `jev-1.14`. |
+| `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a provider whose own variable is not set. The default alias moves with releases; pin a version if you depend on exact scores. |
+| `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | System One endpoint, for either provider. Used by the tests to point at a local server. |
 | `SKILL_ROUTER_HOME` | see [State directory](#state-directory) | Where state is kept. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's configuration directory. |
 | `CLAUDE_PROJECT_DIR` | current directory | The workspace. Claude Code sets it for hooks. |
@@ -408,7 +586,7 @@ changes are safe. Do not fit the thresholds to a handful of validation cases.
 
 ## Privacy and cost
 
-Each route sends to `api.typesafe.ai`:
+Each route sends to the provider, `api.typesafe.ai` or `openrouter.ai`:
 
 - the request text, up to 4,000 characters;
 - every indexed skill's name and one-line description;
@@ -419,11 +597,21 @@ Nothing else leaves the machine, and the local log stores a hash of the request
 rather than its text. **Automatic mode sends every prompt you type**, which is
 why it is off by default.
 
+OpenRouter passes the request on to the vendor of the selected model, which
+is TypeSafe for Jev. With `openrouter`, both OpenRouter and that vendor receive
+it, and both data policies apply. Selecting another vendor's model therefore
+sends the request and the skill directory to that vendor.
+
 Jev 1.14 is priced per input token ($0.042 per million at the time of writing;
 output is free). With about 150 skills a route is about 9,000 tokens, which is
 well under a tenth of a cent, and a ten-case validation run is under half a
 cent. See [TypeSafe's model page](https://docs.typesafe.ai/models.md) for
 current prices and data handling.
+
+OpenRouter listed the same price for Jev 1.14 on 2026-12-06, and a route of
+9,346 tokens through it was charged $0.000393. See
+[OpenRouter's model page](https://openrouter.ai/typesafe/jev-1.14) for its
+current price.
 
 ## Measured behaviour
 
@@ -441,6 +629,14 @@ not a benchmark.
   request reuses the first one's connection.
 - **Partitioned mode:** forcing 4 groups on the same library gave the same
   selections at similar latency.
+- **Through OpenRouter** (2026-12-06, answered by `typesafe/jev-1.14-20261014`):
+  one CI-troubleshooting request routed six times through OpenRouter and five
+  times at TypeSafe selected the same skill at 97% confidence every time. The
+  `fits` of the other candidates stayed within 0.06 across all eleven runs,
+  and varied as much between runs at one provider as between the two. The
+  token counts were identical. A full route took 742 to 1,017 ms against 417
+  to 455 ms at TypeSafe; a route stopped at the gate took 462 ms against
+  264 ms (one run each).
 
 ## Limitations
 
@@ -457,6 +653,12 @@ not a benchmark.
 - **Token counts are estimated** as UTF-8 bytes / 3, on the safe side of the
   API limits.
 - **No retries.** A failed request is a fallback, by design.
+- **Only Jev was measured.** The thresholds and the accuracy figures above are
+  Jev's. Other vendors' models on OpenRouter were checked for format
+  compatibility only.
+- **OpenRouter was checked with one library.** A directory that fits one ranking
+  request (about 9k tokens) works. The split into parallel groups and the
+  255-option and 32k-token limits were not exercised through OpenRouter.
 - **macOS and Linux.** Windows is untested.
 
 ## Development
