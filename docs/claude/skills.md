@@ -212,6 +212,8 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 
 `--workflow <name>` は、設定 `autopilot.workflows.<slug>` に定義した段階の並び(`ralplan`、`execution`、`ralph`、`qa` の組み合わせ 4 通りのいずれか)で実行する。この機能は `flock` のある Linux でだけ動く。状態は `.omc/state/autopilot-state.json`(セッション別の写しもある)に保存され、Stop フック `scripts/persistent-mode.mjs` が実行中の停止を差し止める。段階の定義と遷移は `src/hooks/autopilot/` が実装している。キーワード `autopilot`、`full auto`、`build me a ...` などで起動する。ブレインストーミング(`plan`)、説明だけの依頼、単一の変更(`ralph`)、手早い修正には使わない。SKILL.md はトークン使用量を `trace_summary` が報告するとしているが、そのツールにトークンの報告はなく、予算の監視は Stop フック `scripts/budget-guard.mjs` が行う(既定ではログに記録するだけである)。
 
+---
+
 ### `ralph`
 
 - 呼び出し: `/oh-my-claudecode:ralph [--no-deslop] [--critic=architect|critic|codex] <task description>`
@@ -221,6 +223,8 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 
 `--critic=architect|critic|codex` は承認を行うレビュー役を選ぶ。既定は `architect` で、`codex` の場合は `omc ask codex --agent-prompt critic` を使う。`--no-deslop` は整理の段階を省く。状態は `.omc/state/ralph-state.json` に保存され、Stop フックが実行中の停止を差し止める。CLI は `src/cli/commands/ralph.ts`、基準との差分の判定や PRD の管理は `src/hooks/ralph/` が実装している。キーワード `ralph` で起動する。`team` に `ralph` を付けた場合や、`autopilot` の検証段階からも使われる。アイデアからの一貫開発(`autopilot`)、計画(`plan`)、一度で済む修正には使わない。反復回数の上限は SKILL.md に書かれておらず、コード上は層によって異なる。`src/hooks/ralph/loop.ts` の既定値は 10、起動スクリプトが状態に書く値は 100、Stop フックが強制する上限は 500 である。
 
+---
+
 ### `team`
 
 - 呼び出し: `/oh-my-claudecode:team [N:agent-type] [ralph] <task description>`
@@ -228,6 +232,8 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 ファイル単位に分割できる並行作業に使う。段階は 5 つあり、`team-plan`(`explore` と `planner` による調査と分解)、`team-prd`(`analyst` による受け入れ基準の定義)、`team-exec`(`executor` などによる実装)、`team-verify`(`verifier` による検証。認証まわりの変更や 20 ファイルを超える変更ではレビュー役を追加)、`team-fix`(修正して実行または検証へ戻る)の順に進む。修正ループの既定の上限は 3 回で、最終状態は `complete`、`failed`、`cancelled` のいずれかである。各段階は引き継ぎ文書を `.omc/handoffs/<stage-name>.md` に書く。lead は、タスクを分解して担当を割り当てたタスクを作り、全 worker を並行に起動して監視する。worker が 5 分応答しなければ状況を確認し、10 分で再割り当てし、2 回失敗した worker には新しいタスクを割り当てない。完了後は各 worker に `shutdown_request` を送り、`cancel` の手順で後始末する。
 
 引数は `[N:agent-type] [ralph] <task description>` である。`N` は worker の数(1〜20。省略時は自動)、`agent-type` は `team-exec` 段階の worker の種類で、OMC のエージェント(`executor`、`debugger`、`designer`)または CLI の worker(`codex`、`gemini`、`antigravity`)を指定できる。`ralph` を付けると全体を `ralph` のループで包み、検証に合格するまで反復する。worker の起動方法は 2 つある。1 つは Claude Code のエージェントチーム機能(`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`)で、Agent ツールに別々の `name` を付けて起動する。もう 1 つは `omc team` CLI のランタイムで、tmux のペインで各プロバイダーの CLI を動かす。両者は結果を共有せず、CLI の worker は Claude Code のタスクリストやメッセージ機能を使えない。状態は `.omc/state/sessions/{sessionId}/team-state.json` に保存される。CLI は `src/cli/commands/team.ts`、ランタイムは `src/team/` が実装している。キーワードでは起動せず、スラッシュコマンドの入力が必要である。worktree の場所は、SKILL.md では `.omc/worktrees/{team}/{worker}`、コードと `docs/TEAM-WORKTREE-MODE.md` では `.omc/team/<team-name>/worktrees/<worker-name>` と食い違っている。
+
+---
 
 ### `ultragoal`
 
@@ -238,11 +244,15 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 
 シェルから `/goal` を呼び出したり変更したりすることはできないため、設定はユーザーが行う。CLI は `src/cli/commands/ultragoal.ts`、成果物と最終確認の検証は `src/ultragoal/artifacts.ts` が実装している。キーワード `ultragoal` で起動する。`cancel` は実行中を示す状態だけを消し、計画と台帳は残す。小さな単一の変更(`ralph`)や、計画だけが必要な場合(`plan`)には使わない。
 
+---
+
 ### `execute`
 
 - 呼び出し: `/oh-my-claudecode:execute`
 
 作業内容が分かっていて、あとは作るだけの場合に使う。タスクが不明確なら先に計画する。手順は、タスクが実装できるほど明確かを確かめる、独立した単位に分けて並行できるものは並行にする、単位ごとに既存のパターンを再利用して最小の正しい変更を実装する、進めながら検証する、変更点・検証済みの事項・残りを報告する、の 5 つである。規模に応じて、単一の単位は直接、複数の独立した単位は並行の `executor` エージェント、協調が必要な並行作業は `team` を使う。削除を優先すること、依頼されていない依存を追加しないこと、プレースホルダーの TODO や `test.skip`、空のテストは完了の妨げとして扱うこと、実装と承認を別の作業として `review` または `verify` に引き渡すことを求めている。中心となるワークフローの 1 つとして `src/workflow/registry.ts` に登録されているが、この skill の挙動を実装するコードはない。
+
+---
 
 ### `graph`
 
@@ -251,6 +261,8 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 依存関係のある複数ステップの処理を、繰り返し、中断に耐える形で、監査できるように実行したいときに使う。記述ファイル(descriptor)が渡されればそれを実行し、処理内容が文章で渡された場合は記述ファイルを書いて(`.omc/graphs/<name>.json` を推奨)ユーザーに見せてから実行する。実行は `omc graph run <descriptor.json> [--runs-root <dir>]` で、進行状況の行(`[run]`、`[node]`、`[ok]`、`[fail]`、`[done]` など)を伝える。同じ `run_id` で再実行すると続きから再開する。人の承認ノードがある場合は Bash で実行せず、ユーザー自身に実行を依頼する。実行記録は既定で `.omc/graph-runs/<run_id>/` に置かれる。終了コードは 0 が成功、1 が失敗で終了、19 が他のプロセスが実行中、20 がジャーナルの破損、21 が記述ファイルの変更、70 がランタイムの異常終了である。
 
 コマンドノードは、許可された環境変数だけを渡してシェルの行を実行する。エージェントノードは Agent SDK を使い、`Read`、`Glob`、`Grep` だけを許可する。異常終了後の再開では、コマンドは少なくとも 1 回実行される(重複実行がありうる)。実装は `src/cli/graph.ts` と `src/graph/` にあり、コマンドを実行するため `src/workflow/registry.ts` でのリスク区分は `security-boundary` である。探索的な単発の作業や、途中で計画を組み替える必要がある作業には使わない。
+
+---
 
 ### `cancel`
 
@@ -275,12 +287,16 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 
 閾値は設定キー `omc.deepInterview.ambiguityThreshold` で指定し(プロジェクトの `.claude/settings.json` がユーザー設定より優先)、既定値は 0.2 である。`src/features/builtin-skills/skills.ts` が読み込み時にこの値を skill 本文へ埋め込む。成果物は `.omc/specs/deep-interview-{slug}.md` で、目標、制約、対象外、受け入れ基準、用語、質疑の記録を含む。frontmatter の `handoff-policy: approval-required` により、仕様書を「承認待ち」として出したところで停止し、ユーザーが明示的に承認するまで次の skill を呼ばない。承認後の選択肢は、`plan` の合意モードでの計画化(推奨)、`autopilot`、`ralph`、`team`、インタビューの続行である。`--frontier` は、前提が確定している質問をラウンドごとにまとめて(1 回の `AskUserQuestion` につき最大 4 問)尋ねる。`--autoresearch` は `autoresearch` 用の準備として、ミッションと評価器の明確さを追加の条件にする。キーワード `deep interview` または `ouroboros` でも起動する。SKILL.md は `maxRounds` や `scoringModel` などの設定項目も挙げているが、コードが読むのは `ambiguityThreshold` だけである。`--frontier` を解釈するコードもなく、この挙動は SKILL.md の指示だけで実現されている。
 
+---
+
 ### `plan`
 
 - 呼び出し: `/oh-my-claudecode:omc-plan [--direct|--consensus|--review] [--interactive] [--deliberate] <task description>`
 - 呼び出し名: ディレクトリ名は `plan`、frontmatter の `name` は `omc-plan`
 
 コードを書く前の計画作成と、既存計画のレビューに使う。モードは 4 つで、範囲の広い依頼では質問から始めるインタビュー(既定)、`--direct` または詳細な依頼ではインタビューを省く直接作成、`--consensus` では合意モード、`--review` では Critic が APPROVE / ITERATE / REJECT を返すレビューになる。合意モードでは、Planner が計画と RALPLAN-DR 要約(原則 3〜5 個、主要な判断要因 3 個、選択肢 2 個以上)を書き、Architect が反対意見とトレードオフを示し、Critic が Architect の出力を見ずに同じ計画を評価する。この再レビューは最大 5 回まで繰り返し、最後に決定・判断要因・検討した代替案・選んだ理由・影響・フォローアップからなる ADR を計画に加える。`--interactive` を付けると、下書きの確認と最終承認の 2 か所で `AskUserQuestion` による確認が入り、付けない場合は自動で進んで計画を「承認待ち」にして止まる。`--deliberate` は、失敗シナリオ 3 件の事前検討と、単体・結合・e2e・可観測性に分けたテスト計画を追加する。`--architect codex` と `--critic codex` は、その役を `omc ask codex --agent-prompt <role>` で実行する。成果物は合意モードで `.omc/plans/ralplan-{slug}.md`、直接作成で `.omc/plans/{name}.md` などで、下書きは `.omc/drafts/` に置く。実行(`team` または `ralph`)への引き渡しは、ユーザーの明示的な承認の後に限る。ディレクトリ名は `plan` だが、Claude Code 組み込みの `/plan` と衝突しないよう frontmatter の `name` は `omc-plan` になっている。自律実行(`autopilot`)や内容が明確なコーディング作業には使わない。
+
+---
 
 ### `ralplan`
 
@@ -291,6 +307,8 @@ OMC の loader は `SKILL.md` の本文に 3 種類の文章を追記する。Co
 
 SKILL.md はこのほかに、実行前ゲートを説明している。`ralph`、`autopilot`、`team` のキーワードを含む依頼に、ファイルパス、issue 番号、シンボル名、番号付き手順、受け入れ基準などの具体的な手がかりがなく、実質 15 語以下の場合、依頼を `ralplan` へ振り向けるというものである。`force:` または `!` を先頭に付けると回避できる。このゲートの実装(`applyRalplanGate`)は `src/hooks/keyword-detector/index.ts` にあり `src/hooks/bridge.ts` から呼ばれるが、plugin の `hooks/hooks.json` が登録している `scripts/keyword-detector.mjs` には含まれていない。登録されているスクリプト側にあるのは、小さいタスクで重いモードを抑止する別の仕組みである(「共通の仕組み」を参照)。plugin 経由のセッションでこのゲートが働くかどうかは確認できていない。
 
+---
+
 ### `sdd`
 
 - 呼び出し: `/oh-my-claudecode:sdd`
@@ -300,17 +318,23 @@ SKILL.md はこのほかに、実行前ゲートを説明している。`ralph`�
 
 `/sdd full` は `skills/sdd/phases/` の 6 つの段階を順に実行する。`spec.md`(インタビューと振る舞いの列挙)、`criteria.md`(受け入れ基準)、`rules.md`(設計と MUST / SHOULD の規則)、`review.md`(PASS / PASS WITH CONDITIONS / FAIL の判定。FAIL は次の段階を止める)、`tasks.yaml`(タスク分解)、実行と `status.md` である。入力は `spec/<slug>/proposal.md` である。`plan`、`deep-interview`、`tdd` と扱う範囲が重なるが、それらとは連携していない。専用コードはない。
 
+---
+
 ### `sharpen`
 
 - 呼び出し: `/oh-my-claudecode:sharpen`
 
 曖昧なタスクを、過剰に仕様化せずに実行可能な形へ絞り込む。成果物の受け手と観測可能な変化を特定し、その道の専門家なら依頼文以上に何をするか(最も生の素材、具体的な手法や道具、セッションやユーザー以外による確認方法)を考え、最も安く観測できる完了判定と、対象外の事項を決める。質問は、依頼文を満たす別々のタスクが 2 つあり、どちらを選ぶかで作業が大きく変わる場合に限って 1 問だけ、選択肢とコストを添えて行う。それ以外は解釈を報告して先に進む。成果物は、チャットの文脈を知らない第三者が実行できる 3 文以内の依頼文である。受け手も完了判定も特定できない場合は `deep-interview` に回す。専用コードはない。
 
+---
+
 ### `in-your-own-words`
 
 - 呼び出し: `/oh-my-claudecode:in-your-own-words`
 
 依頼が曖昧、解釈が割れている、または実質的な分岐が残っている場合に、最初のツール呼び出しの前に理解した内容をユーザーへ返す。返す内容は **the goal**(目的)、**the problem**(問題、あれば)、**the success check**(成功判定)の 3 点で、依頼文の写しではなく言い換えとし、置いた仮定と依頼への異論もその中で示す。リスクのある作業では返答を待ち、明らかに元へ戻せる作業では進めてから報告する。仕様が明確な定型作業には使わない。依頼文そのものを書き直す `sharpen`、多段の質問で要件を固める `deep-interview` より軽い確認手段という位置付けである。専用コードはない。
+
+---
 
 ### `reframe`
 
@@ -328,17 +352,23 @@ SKILL.md はこのほかに、実行前ゲートを説明している。`ralph`�
 
 新しいモジュールや API、他ファイルから呼ばれるシグネチャの変更、複数の利用者が依存するデータ形状を扱う前に使う。まず問題文、利用者、守るべき不変条件を定め、設計案 1 つにつき `oh-my-claudecode:architect` エージェント(`agents/architect.md`、`model: opus`、書き込み不可)を 1 つ起動して、型、モジュール境界、API の表面、不変条件の保ち方を出させる。比較の観点は API の表面の大きさ、境界の明確さ、不変条件の保持、移行コスト、削除のしやすさで、差がなければ API が小さい案を選ぶ。決定には却下した案を少なくとも 1 つ理由付きで残し、意図的に受け入れた逸脱の一覧(accepted-deviations register)を付けて、設計と不変条件を `execute` に引き渡す。成果物は設計と決定記録であり、コードは書かない。単一ファイルに収まる変更や、既存設計のレビュー(`review`)には使わない。決定記録の保存先パスは指定されておらず、専用コードもない。
 
+---
+
 ### `arena`
 
 - 呼び出し: `/oh-my-claudecode:arena`
 
 妥当な形が複数あり、1 回の試行で決めると誤った形に固定されるおそれがある作業に使う。最初に成果物と、候補には見せない 3〜6 個の採点基準、候補ごとの出力場所を決める。候補は 1 メッセージでバックグラウンドに一斉に起動し、少なくとも 2 つを維持する。採点役は、どの候補も使っていないプロバイダー系統のモデルで読み取り専用として 1 つ立て、該当するモデルがなければ採点を省略してその旨を報告する。lead は基準ごとに勝者を選び、土台とする候補に他候補の良い点を 1〜2 個だけ手作業で移植し、最後に `verify` の手順で検証する。候補が大きくばらついた場合は依頼文の指定不足とみなして作り直す。実行方法は 2 通りで、セッション内では `oh-my-claudecode:executor` への並行委譲、複数プロバイダーでは `OMC_TEAM_WORKTREE_MODE=detached omc team --no-decompose 1:claude,1:codex,1:gemini "<brief>"` を使う。機械的な修正や答えが 1 つに決まる作業には使わず、明示的に呼ばれた場合にだけ動く。候補と採点役の割り当てを実装するコードはなく、モデルの多様性は SKILL.md の指示に依存する。設定したプロバイダーの CLI がない場合、`omc team` は Claude に切り替えずに `cli_binary_preflight_failed` で起動に失敗する(`src/team/runtime-v2.ts`)。
 
+---
+
 ### `loft`
 
 - 呼び出し: `/oh-my-claudecode:loft`
 
 設計の議論が言葉だけでは進まないとき、`ask-navigator` の地図に `loft` チケットがあるとき、仕様の議論で「実物を見ないと分からない」となったときに使う。試作の形は 2 通りある。ロジックの問いでは、判断の核を純粋なモジュールとして切り出し、シナリオのボタンを並べた 1 つの HTML で操作できるようにする。UI の問いでは、1 つのルートに構造の異なる 3 案(見た目の違いではなく構造の違い)を置き、切り替えられるようにする。セッション中に `loft/<name>` ブランチ上で修正を重ね、人が最終的な形を確認した時点でそれが決定になる。決定は、その決定が属する場所(issue のコメント、仕様の実装判断の節など)に理由を 1 行添えて記録する。試作は 1 コマンドで動き、永続化、テスト、抽象化を持たず、1 つの試作は 1 つの問いにだけ答える。本番コードに育ち始めたら中止し、`launch` の作業として扱う。リポジトリの証拠や人への質問で答えが出る場合、既に ADR で決まっている場合、実際にはバグである場合には使わない。専用コードはない。
+
+---
 
 ### `architecture-survey`
 
@@ -347,11 +377,15 @@ SKILL.md はこのほかに、実行前ゲートを説明している。`ralph`�
 
 活発に開発している期間に数日おきに、または編集が想定より多くのファイルに及ぶようになったときに実行する。`CLAUDE.md`、ADR、`docs/standards/architecture.md` を読んだうえで、変更頻度の高い箇所を重視してモジュールの依存関係をたどり、3 種類の候補を探す。インターフェースが広いわりに中身の薄いモジュール、通過するアダプターが 1 つだけで 2 つ目の呼び出し元がない境界、データを所有していない側に置かれたロジックである。モジュールを取り除いたときに複雑さが消えるのか、呼び出し元に移るだけなのかを確かめ、後者だけを指摘とする。各候補に、証拠(`file:line`)、深くするための変更、リスク、重大度・確度・対応可能性を付け、効果とリスクで順位付けし、最後に最も勧める 1 件を示す。確度は調査の性質上 `low` になる。ADR と矛盾する候補は、実際に支障が出ている場合にだけ載せる。対応するかどうかは人が決め、理由があって見送った候補は ADR として残すことを提案する。引数でディレクトリや領域を絞れる。`drydock --check` とは別の調査であり、関門としては使わない。専用コードはない。
 
+---
+
 ### `blast-radius`
 
 - 呼び出し: `/oh-my-claudecode:blast-radius`
 
 シグネチャ、データ形状、挙動の変更、依存の更新、設定の既定値の変更、マイグレーションの前に使う。まず変更が及ぶ面(シンボル、永続化フォーマット、CLI フラグ、API 契約、タイミング)を挙げ、grep と MCP ツール `ast_grep_search` で依存箇所を探す。再エクスポートは 1 段先まで追う。各依存箇所を `certain`(直接の呼び出し元)、`likely`(変更した型やフォーマットを使う)、`unlikely`(同じモジュールにあるだけ)に分類し、`certain` と `likely` には該当するテストや型チェックを実行する。実行できなかったものは `unverified` と表示する。報告は変更面、分類ごとの件数、証拠、未検証の残りで構成する。コードは変更せず、修正は `execute` に回す。専用コードはない。
+
+---
 
 ### `diagram`
 
@@ -371,6 +405,8 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 `--check` は読み取り専用の監査で、各指摘に確度(機械的に判定できる `high` と、経験則による `low`)と対応可能かどうかを付ける。機械的な検査は `scripts/shipyard-audit.mjs` が実装しており、基本 2 ファイルの有無、用語集の重複、文書言語タグ、`CLAUDE.md` 内の存在しないパス、プロジェクト skill の frontmatter、intent の `status` を検査する。終了コードは 0 が問題なし、1 が確度の高い対応可能な指摘あり、2 が呼び出しエラーである。`launch` は開始時にこの監査を実行する。使い捨ての試作リポジトリには使わない。
 
+---
+
 ### `launch`
 
 - 呼び出し: `/oh-my-claudecode:launch <mission brief | path to existing spec> [--serial]`
@@ -382,6 +418,8 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 人(SKILL.md の用語では captain)が署名する点は 5 つあり、C1 が任務の要約、C2 が受け入れ基準とテスト境界の一覧、C3 がチケットの粒度と依存関係、C4 が実行中に生じた元に戻せない判断、C5 が完了報告の受理と定着させる規則の行ごとの拒否権である。仕様とチケットは tracker 上にだけ作り、ローカルファイルにはしない。状態ファイルも自動再開もない。単発の修正は `execute` の担当である。`disable-model-invocation: true` が付いているため、モデルからは呼び出せない。
 
+---
+
 ### `harbor`
 
 - 呼び出し: `/oh-my-claudecode:harbor [sweep | look at #N | sign ... | what's ready?]`
@@ -390,6 +428,8 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 外部からの要望や PR がたまっているリポジトリで、保守者の判断が必要なものだけを取り出すために使う。GitHub の tracker に接続してラベルを用意し、前回から変化のあった issue と PR(ドラフト PR は除く)を巡回する。各項目は検証の前に分類する(既存の包括承認に該当、重複、軽微な修正、情報不足、判断が必要、全面調査)。そのあと主張を検証し、過去の決定があれば再利用して処置を決める。PR については、主張、規約、意図、整理状態の確認を 1 つのチェックリストにまとめる。結果は、リポジトリごとに 1 つだけ作ってその場で更新する issue(SKILL.md の用語では docket)に載せ、未決の各項目に、質問 1 つ、選択肢、推奨、影響、証拠を付ける。
 
 新しい判断(受理、却下、マージ、例外、スコープ)にはすべて保守者の署名が必要で、エージェントが自律的に行えるのは事実の確認と、保守者が一度与えた包括承認の範囲内の操作だけである。記録は検証、提案、決定、実行結果の 4 種類を tracker のコメントとして残し、状態は `harbor:accepted`、`harbor:need-decision`、`harbor:need-info`、`harbor:rejected`、`harbor:merge-ready` など 8 種類のラベルのうち 1 つで表す。ローカルファイルや常駐プロセスは持たない。定期実行用に `omc intake run --headless` と `omc intake schedule --cron` があり(`src/cli/commands/intake.ts`)、これらは `/oh-my-claudecode:harbor sweep` を実行するセッションを起動する。このコマンドは、通知先が確認済みであるか `--allow-docket-only` が指定されていない限り実行を拒否する。対応しているのは GitHub のみで、tracker に接続できない場合は中止する。
+
+---
 
 ### `intent`
 
@@ -400,6 +440,8 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 レビューは `harbor` と同じ 4 種類の記録(提案、検証、決定、実行結果)で進める。上長が提出し、プロダクト責任者が事実を確認して受理または却下を決める。却下には理由が必要で、再提出は同じファイルの次の `round` として行う。エージェントは署名も却下もせず、事実を作らず、分からない点は未確認として残す。受理された intent は `launch` の任務の要約になる。成果物は決定であり、コードは書かない。`scripts/shipyard-audit.mjs` が `status` の値を検査する。
 
+---
+
 ### `ask-navigator`
 
 - 呼び出し: `/oh-my-claudecode:ask-navigator <loose idea | residual questions | map link or number | nothing to continue the open map>`
@@ -409,12 +451,16 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 2 回目以降のセッションでは、地図を読み、チケットを 1 つ担当して解消し、解決内容をコメントして閉じ、地図の「Decisions so far」に 1 行を加えて終了する。1 セッションで扱うチケットは 1 つである。すべての判断が解消したら、地図の本文に `Mission brief` を書いて `launch` を勧める。成果物は判断であり、実装はしない。tracker に接続できない場合は中止する。この skill を直接実装するコードは見つからない。`src/factory/` には似た仕組み(tracker 上の地図から作業を取り出す処理)があるが、ラベルは `wayfinder:` で始まり、チケットの種類名も異なるため、この skill の裏付けとは確認できていない。
 
+---
+
 ### `map`
 
 - 呼び出し: `/oh-my-claudecode:map [what are you trying to do]`
 - 起動: ユーザーがスラッシュコマンドを入力した場合のみ(`disable-model-invocation: true`)
 
 やるべきことは分かっているが、どの skill を使えばよいか分からないときに参照する。表は 3 つある。配信の流れ(外部からの受付 `harbor` から、計画、実行、レビュー、検証、PR、振り返りの `refit` まで)、流れの外から入る作業(デバッグ、説明、影響範囲、形式検証、調査、記憶など)、ユーティリティ(セットアップ、skill 管理、キャンセル、PR 関連、状況報告など)である。該当する行が 1 つ決まれば、その skill を Skill ツールで呼ぶ。2 つの行が当てはまる場合は配信の流れで前にあるほうを選ぶ。モデルから呼び出せない skill(`session-flow` など)に案内する場合は、スラッシュコマンドをユーザーに示す。どの行にも当てはまらない場合は、近い名前の skill を選ばず、該当なしと伝える。85 個の skill のうち、この skill 自身を除く 12 個(`agent-doc-discipline`、`ask`、`autoresearch`、`deepinit`、`drydock`、`hud`、`minimal-code-discipline`、`minimal-prose-discipline`、`project-session-manager`、`reframe`、`release`、`sdd`)は、この表に載っていない。専用コードはない。
+
+---
 
 ### `refit`
 
@@ -434,11 +480,15 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 `launch` の実行段階のチケット実装や、テスト境界をユーザーと合意済みの作業に使う。合意した境界で次のテストを 1 件書き、想定した理由で失敗することを確認してから、通すための最小の変更を加える。これを繰り返す。期待値は仕様の記述や計算例など、テスト対象のコードとは独立した情報源から取る。差し替え(モックなど)は、境界ごとに宣言した区分(プロセス内、ローカルで差し替え可能、自前のリモート、真に外部)の範囲でだけ行う。テストを通す途中でリファクタリングはしない。バグ修正は失敗を再現するテストから始める。誰も承認していない境界にはテストを書かず、適切な境界がなければ停止して「境界がない」ことを報告する。この報告は `architecture-survey` と `refit` の入力になる。キーワード `tdd`、`test first`、`red green` を含む依頼では、`scripts/keyword-detector.mjs` が `[TDD MODE ACTIVATED]` の文脈を挿入してこの skill の読み込みを促す。
 
+---
+
 ### `minimal-code-discipline`
 
 - 呼び出し: `/oh-my-claudecode:minimal-code-discipline`
 
 ユーザーが最小限の変更を求めたとき、変更が依頼の範囲を超えて膨らみ始めたときに使う。規則は順に、まず既存のものがないか確かめる、書く前に再利用する、依存は標準ライブラリ、プラットフォーム標準、導入済みの依存、自作の順で選ぶ、削る前に理解する、凝った方法より平凡な方法を選ぶ、受け入れた限界をコメントで明示する、症状ではなく根本原因を直す、である。最小化の対象にしてはならないものとして、信頼境界での入力検証、データ損失を防ぐエラー処理、セキュリティ上の制御、アクセシビリティの基本、明示的に依頼された範囲を挙げている。ユーザーが広範な作業や将来を見越した作りを明示的に求めている場合と、使い捨ての足場には適用しない。`launch` の実行段階の worker が使い、マージ後の整理を担当する `ai-slop-cleaner` を補完する。専用コードはない。
+
+---
 
 ### `minimal-prose-discipline`
 
@@ -446,17 +496,23 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 チャットの返答、報告、セッション終了時の案内を書くときに適用する。コード、コマンド、パス、エラーメッセージ、数値、単位、名前は 1 バイトも変えず、否定語のような意味を担う語を落とさない。そのうえで、前置きを書かない、1 つの語を 1 つの意味で使う、独自の略語を作らない、ツール呼び出しを実況しない、エラーは事実として報告する、完了したことは祝わずに述べる、先送りする作業には時期を書く、飾りの構造を使わない、次の行動で締めくくる、という規則に従う。短く書くことで誤解が生じる場面、つまりセキュリティの警告、元に戻せない操作の確認、複数ステップの手順、短すぎて曖昧になる表現では、圧縮をやめて明確さを優先する。返答はユーザーの言語で書く。モードではなく、状態も持たない。コード、コミットメッセージ、文書ファイル、チケット本文は対象外である。専用コードはない。
 
+---
+
 ### `agent-doc-discipline`
 
 - 呼び出し: `/oh-my-claudecode:agent-doc-discipline`
 
 対象は `CLAUDE.md`、`GLOSSARY.md`、`docs/standards/`、`design-system/`、`.omc/skills/` と、仕様、チケット、skill ファイルである。`drydock` が最初の 2 ファイルを書くときと、`launch` が完了時に規則を定着させるときには必ず適用し、`refit` も規則文書を書く前に適用する。それ以外では任意である。主な規則は、会話の履歴を持たない読み手に向けて書く、すべての規則を検査可能にして理由を付ける、1 つの意味は 1 か所にだけ書く、環境を見れば分かることを繰り返さない、手順を先に書いて参照情報は後ろに置く、各手順を完了条件で終える、3 ステップ以上の手順には番号を付ける、先送りする作業には時期を書く、次の行動で締めくくる、である。末尾に 6 項目の確認リストがある。業務の説明や人向けの README など、人だけが読む文書には使わない。コードを対象とする `minimal-code-discipline`、会話中の発言を対象とする `minimal-prose-discipline` と組になっている。専用コードはない。
 
+---
+
 ### `technical-writing`
 
 - 呼び出し: `/oh-my-claudecode:technical-writing`
 
 リポジトリや PR に残る文章に適用する 5 つの基準を定める。(1) 結論を先に書く、(2) 1 つの意味は 1 か所にだけ書く、(3) 検証可能な記述にする(「速い」ではなく「約 40 秒でビルドできる」)、(4) 要約・詳細・境界条件の順に層を分ける、(5) 埋め草と AI らしい言い回しを書かない。媒体別には、コミットは 72 文字以内の件名と「なぜ」を書く本文、PR は主張・証拠・可逆性(テンプレートは `pr` が持つ)、README は何であるか・誰のためか・最短の動作例、RFC は問題・制約・選択肢と落選理由・決定・移行とする。後からの清書では不要な言い回しは消えないので、下書きの段階から基準どおりに書くことを求めている。`minimal-prose-discipline` がエージェントの会話中の発言を対象とするのに対し、こちらは成果物として残る文章を対象とする。専用コードはない。
+
+---
 
 ### `typescript-best-practices`
 
@@ -465,11 +521,15 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 `principles` の「型システムの規律」を TypeScript の構文に落とした 7 つの規則である。真偽値フラグの代わりに判別共用体を使い `kind` に対する `switch` を網羅させる、設定リテラルには `satisfies` を使う、境界では検証ではなくパースする(`unknown` を受けて型付きの値を返す)、意味のあるプリミティブにはブランド型を付ける、外部データに非 null アサーション `!` を使わない、失敗しうる関数は結果の共用体を返す、共有する形は既定で `readonly` にする。レビュー時には「この型はどの不正な状態を許したか」を問う。規律を適用するのは境界とドメインモデルで、関数の内部では実用性を優先し、呼び出し元が 1 つしかない型の抽象化は作らない。コード例は `skills/typescript-best-practices/references/patterns.md` にある。TypeScript の作業時にこの skill を自動で読み込むフックやキーワードはなく、モデルが説明文から選ぶか、スラッシュコマンドで呼ぶか、`principles` からたどる場合にだけ読み込まれる。
 
+---
+
 ### `principles`
 
 - 呼び出し: `/oh-my-claudecode:principles`
 
 設計、デバッグ、検証、委譲の指示書を書くときに参照する原則集である。内訳は Core 10 個(前提を疑う、足す前に引く、読み手の負荷を減らす など)、Architecture 6 個(ドメインをモデル化する、境界の規律、型システムの規律、操作を冪等にする など)、Verification 5 個(動くことを証明する、根本原因を直す、数値を説明する など)、Delegation 2 個(コンテキストウィンドウを守る、人の返答待ちで止まらない)、Meta 1 個(教訓を構造に埋め込む)で、合計 24 個になる。各原則には担当するエージェント(`architect`、`executor`、`verifier`、`debugger`、`planner` など、いずれも `agents/` に定義がある)が割り当てられており、委譲するときはその担当分の原則を指示書の先頭に付ける。報告では、自明でない判断ごとにどの原則に従ったかを 1 句で述べる。ユーザーの指示と衝突した場合はユーザーの指示が優先する。1 行の機械的な修正や緊急の修正には適用しない。同じ修正が 2 回失敗した場合や、同じ形の仮定が複数ファイルに繰り返されている場合が使いどころである。原則を指示書へ自動で挿入するコードはなく、適用は手動である。
+
+---
 
 ### `ai-slop-cleaner`
 
@@ -493,11 +553,15 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 設定 `qualityGates["omc-review"]` に項目がある場合は、`omc quality-gates list --stage omc-review --json` で一覧を取得し、項目ごとに独立した検査タスクを起動して `VERDICT: PASS` または `VERDICT: BLOCK` を集める。解決できない項目は `gate_unavailable` として扱い、`PASS` には数えない。必須の項目が `BLOCK` を返した場合は変更要求となる。設定の読み込みと検証は `src/config/quality-gates.ts` が実装しているが、検査タスクの起動と結果の統合はモデルが SKILL.md に従って行う。
 
+---
+
 ### `verify`
 
 - 呼び出し: `/oh-my-claudecode:verify`
 
 機能、修正、リファクタリングが動いているという確証が必要なときに使う。証明すべき挙動を特定し、既存のテスト、型チェックとビルド、範囲を絞ったコマンド、手動での確認の順に検証手段を選ぶ。報告するのは実際に検証した事項だけである。結果は証拠の表にまとめ、列は `Scenario`、`Exact command`、`Expected`、`Observed`、`Verdict`、`Artifact` である。判定は `PASS`、`FAIL`、`INCONCLUSIVE` で、成果物のない行は `PASS` にできない。現実的な検証手段がない場合はその旨を述べ、証拠なしに完了を主張しない。専用コードはない。検証台帳(`src/features/verification-ledger/ledger.ts`)のコメントは verify が台帳に追記するとしているが、`skills/verify/SKILL.md` は台帳に触れておらず、判定の語彙も台帳のものとは異なる。
+
+---
 
 ### `interrogate`
 
@@ -506,11 +570,15 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 意見が割れている変更、リスクの高い変更、セキュリティに関わる変更に対する敵対的レビューである。対象と不変条件を定めたあと、正確性、セキュリティと信頼境界、境界条件と障害モードの 3 つの観点にそれぞれ読み取り専用のレビュー役を 1 メッセージで起動する。各レビュー役は指摘を実際に実行して証明し、`severity`(blocker / major / minor)、`claim`、`evidence`、`location` を持つ JSON を最大 10 件返す。引用した証拠のない指摘は捨てる。lead は各指摘のコマンドを再実行し、根本原因が同じものをまとめて順位付けし、blocker が残れば `block`、major と minor だけなら `revise`、何も残らなければレビュー役のモデル名を添えて `pass` と判定する。どの経路でも最後に `omc team shutdown <team-name> --force` で後始末する。判定は `review` に対する助言であり、lead 自身のレビューは 3 人に数えない。検証が通っている定型的な変更には使わない。レビュー役への指示、評価観点、lead が指摘をふるい落とす規則は `skills/interrogate/references/` にある。SKILL.md は各レビュー役を異なるモデルで動かすとしているが、それを強制するコードはなく、セッション内で代替に使う `code-reviewer` と `security-reviewer` はどちらも `model: opus` である。
 
+---
+
 ### `visual-verdict`
 
 - 呼び出し: `/oh-my-claudecode:visual-verdict`
 
 レイアウト、余白、タイポグラフィ、コンポーネントの見た目に忠実さが求められる作業で、次の修正に進む前の合否判定に使う。入力は参照画像 `reference_images[]`(1 枚以上)、生成したスクリーンショット `generated_screenshot`、任意の `category_hint` である。出力は JSON だけで、キーは `score`(0〜100 の整数)、`verdict`(`pass`、`revise`、`fail`)、`category_match`(真偽値)、`differences`、`suggestions`、`reasoning`(1〜2 文)である。`score` が 90 未満の場合は修正を続け、次の視覚レビューの前にこの skill を再実行する。後のスクリーンショットが閾値を超えるまで、作業は完了とみなさない。原因が分かりにくい不一致では、ピクセル差分のツールを補助として使い、差の大きい箇所を `differences` と `suggestions` に書き直す。その場合も、判定はこの skill の出力が優先する。画像の評価はモデル自身が行い、スコアを計算するコードや JSON の形を検証するコードはない。`verdict` の 3 つの値とスコアの対応は、90 という閾値以外は定められていない。
+
+---
 
 ### `benchmark-checklist`
 
@@ -518,11 +586,15 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 高速化、性能劣化、スループット、レイテンシ、評価スコアなどの数値を述べる直前に使う。確認項目は、(1) 律速要因を特定する(CPU、ロック競合、I/O、アロケータ、ネットワーク、コールドキャッシュ、計測ハーネス)、(2) 主張している処理そのものを測る(同じ入力、ウォームアップ、端から端までの経路)、(3) 5 回以上繰り返して中央値とばらつきを報告し、効果がばらつきより小さければ「計測可能な変化なし」とする、(4) 観測者の影響を除く(プロファイルに自分の関数が現れているか、失敗するはずのチェックが予測した理由で失敗するか)、(5) measured / inferred / guess のラベル、マシン、ビルド、データ規模を付けて報告する、の 5 つである。5 項目すべてを満たした数値だけを返答、PR 説明、判断に使う。計測していない挙動についての主張は対象外で、推測と明示する。`hillclimb` が各ラウンドで適用する。専用コードはない。
 
+---
+
 ### `create-verification-skill`
 
 - 呼び出し: `/oh-my-claudecode:create-verification-skill`
 
 リポジトリに専用の検証手順がなく、今後も繰り返し検証する場合に 1 回だけ実行する。ビルド、テスト、lint、型チェック、フォーマット、開発サーバー、e2e の候補コマンドを実際に走らせ、動いた呼び出し方、期待される出力の形、所要時間、注意点を記録する。フォーマッタは `prettier --check` のような読み取り専用の形だけを記録する。手作業の確認項目と、各チェックが何を検証でき何を検証できないかの対応表(feature map)も書く。生成先は `.claude/skills/verify/SKILL.md` で、既存の verify skill が `.omc/skills/verify/SKILL.md` か `.claude/skills/verify/SKILL.md` にあればそれを更新する。最後に生成した手順を実際の変更に対して 1 回実行し、得られた判定(UI を実際に操作したなら `live-ui-verified`、テストスイートを実行したなら `unit-test-verified`、ビルド・lint・型チェックだけなら `type-check-only`)を `appendLedgerEntry` 経由で検証台帳に記録する。生成される skill は検証だけを行い、修正は `execute` に回す。同梱の `verify` skill と `commands/verify.md` は、このプロジェクト専用 skill に言及していない。
+
+---
 
 ### `maintain-verification-skill`
 
@@ -530,17 +602,23 @@ Shipyard(OMC の配信方法論と、それが前提とするリポジトリ構�
 
 コマンドの改名や削除で検証が失敗する場合、新しいパッケージやアプリ、e2e スイートにチェックがない場合、ツールチェーンや CI を移行した後に使う。記録済みのコマンドと手作業の確認項目をすべて洗い出し、読み直すのではなく再実行して、記録された期待値と比べる。チェックのない領域を探し、実行できるものは追加し、できないものは未対応として記録する。skill ファイルはその場で更新し、先頭に日付付きの改訂行を加える。再同期の結果は、実際に実行した範囲に応じた判定で検証台帳に記録する。検証内容が 1 ファイルに収まらなくなった場合は領域ごとに分割する。対象ファイルのパスはこの SKILL.md には書かれておらず、`create-verification-skill` の生成先に依存している。
 
+---
+
 ### `create-formal-verification-skill`
 
 - 呼び出し: `/oh-my-claudecode:create-formal-verification-skill`
 
 並行処理やロックのプロトコル、テストでは網羅できない厳密な算術、Rust で全入力に対して成り立つべき不変条件など、テストが届かない性質に使う。候補を洗い出してリスクと未検出の起こりやすさで順位を付け、上位 3 つからユーザーと 1 つを選ぶ。道具は性質の形で選び、並行プロセス・ロック・リトライは TLA+、厳密な算術は Lean、Rust は Kani とし、どれも合わなければ中止する。仕様はコードの隣に置いてファイルと行を引用し、冒頭に「モデルが置いている仮定」の一覧を番号付きで書き、コードが保証していない仮定には `(!)` を付ける。反例が出た場合はそれを発見として扱い、最小化してまずコードを確認する。生成物は `.claude/skills/verify-formal-<property>/SKILL.md` で、性質の 1 文、仕様のパス、実行コマンド、合格条件、仮定の一覧、追跡するソース行を含む。検証台帳への `formally-verified` の記録は、再実行が通った後に限る。反例がある場合は `verifier-failed` を記録する。検証ツール(`apalache`、TLC、`lake build`、`cargo kani`)は OMC に同梱されていない。通常の業務ロジックや、複数の性質を一度に扱う用途には使わない。
 
+---
+
 ### `maintain-formal-verification-skill`
 
 - 呼び出し: `/oh-my-claudecode:maintain-formal-verification-skill`
 
 モデル化したコードの形が変わった場合、引用している `file:line` がずれた場合、対象コードの変更より前に得た合格結果を信頼する前に使う。仕様が持つ対応付け(引用、関数名、仮定)を列挙し、現在のコードと 1 つずつ照合してずれを記録する。ずれが実在する箇所はモデルを更新するが、検証する性質そのものは弱めない。性質の違反は発見として報告する。その後に TLC、`apalache`、`lake build`、`cargo kani` を再実行して出力を残し、プロジェクト専用 skill をその場で更新する。`formally-verified` を記録できるのは再実行が通った場合だけで、再同期中に反例が出た場合は `verifier-failed` を記録し、モデルを変える前に報告する。対応付けの半数を超えてずれていた場合は、`create-formal-verification-skill` で作り直す。
+
+---
 
 ### `statechart`
 
@@ -559,6 +637,8 @@ PR の作成からマージ可能な状態にするまでと、リリース作�
 
 `launch` の最終段階や、PR を開くか大きく更新するセッションで使う。本文は 3 節で構成する。`## Summary` は 1 行の主張と、変更の種類に合った最小の図(擬似コード、呼び出しツリー、コンポーネントツリー、浅いファイルツリー、Mermaid、diff のいずれか)である。`## Evidence` は変更前後の対で、`verify` の出力をそのまま使い、取り直さない。`## Reversibility` は、ロールバックが安価か高価かとその理由、影響範囲の 1 行である。可逆性の判定では、元に戻しにくいか、文脈なしでは驚くか、実際のトレードオフがあるか、の 3 点を確かめ、ADR に関わる場合はリンクする。用語は `GLOSSARY.md` に合わせる。既に確立していない内容は加えない。SKILL.md は証拠の出所を「verify の BUILD、TEST、LINT、FUNCTIONALITY」としているが、`skills/verify/SKILL.md` が定義しているのはシナリオ、コマンド、期待値、観測値、判定、成果物からなる証拠表であり、その 4 つの名前は出てこない。専用コードはない。
 
+---
+
 ### `babysit`
 
 - 呼び出し: `/oh-my-claudecode:babysit`
@@ -566,11 +646,15 @@ PR の作成からマージ可能な状態にするまでと、リリース作�
 
 「この PR を green にして」という依頼に使う。`gh pr view <N> --json state,mergeable,mergeStateStatus,reviewDecision,isDraft,headRefOid,headRefName` と `gh pr checks <N> --json name,bucket` で状態を読み、`ready`、`waiting`、`blocked`、`gone` のいずれかに分類する。チェックの結果は終了コードではなく `bucket` で判断し、レビューが必須かどうかはブランチ保護から取得する。分類に応じて、失敗したチェックは `fix-ci`、変更要求とレビュースレッドは `get-pr-comments`、コンフリクトは `fix-merge-conflicts`(rebase せずマージコミットを作る方式)に回し、マージ可否が不明な間は待つ。実行したチェックごとに 1 行を検証台帳へ追記し、最後に判定、前回からの差分、阻害要因、実行すべきコマンドを報告する。マージ、rebase、force-push、レビューの承認はいずれも行わないと SKILL.md に明記されている。ボットの指摘の扱いとマージ時の安全規則は `skills/babysit/references/` にある。判定規則は `src/features/watch-pr/policy.ts` の `decideWatchVerdict` に純粋関数として実装されているが、テストと再エクスポート以外に呼び出し元がなく、skill は SKILL.md に書かれた規則を読んで適用する。禁止事項を強制するフックもない。
 
+---
+
 ### `fix-ci`
 
 - 呼び出し: `/oh-my-claudecode:fix-ci`
 
 CI が赤く、その原因が自分の変更にある場合に使う。`gh pr checks <N> -R <OWNER/REPO>` で失敗を列挙し、チェックアウトが対象の head SHA にあることを確認してから、ログを最初のエラーまで読む。ログ本文は `wrapUntrustedCliResponse`(`src/agents/prompt-helpers.ts`)で包み、信頼できない入力として扱う。失敗を real、flaky、environmental に分類し、real だけを `oh-my-claudecode:debugger` または `executor` に 1 件ずつ委譲して修正・push する。再実行は `gh run rerun <run-id> --failed -R <OWNER/REPO>` で行い、修正前後の決め手となる行を示して報告する。秘密情報の欠落や外部サービスの不達といった環境起因の失敗は、コードで回避せずブランチの所有者に報告する。`babysit` から呼ばれる場合は、リポジトリ、PR 番号、head SHA、base ブランチを受け取る。
+
+---
 
 ### `fix-merge-conflicts`
 
@@ -578,17 +662,23 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 自分が所有するブランチと、他者が所有する base の間のコンフリクトに使う。まずブランチの所有を確認し、`git fetch origin <base>` のあと `git merge FETCH_HEAD`(またはプロジェクトの rebase 規約)で統合を始める。各ファイルについて `git log --merge -p -- <file>` で両側の変更の意図を読み、両方の意図を残す形で解消する。共有部分で両立しない場合は base 側を優先し、その上書きを報告する。解消後にビルド、テスト、lint を実行し、失敗したら `git merge --abort` または `git rebase --abort` で中止する。コミットメッセージには両側の意図を書く。`--force-with-lease` は自分のブランチを rebase した場合に限り、共有ブランチへの force-push はしない。共有ブランチ上のコンフリクトは解消せず所有者に報告する。`babysit` から呼ばれる場合は rebase を使わない。専用コードはない。
 
+---
+
 ### `get-pr-comments`
 
 - 呼び出し: `/oh-my-claudecode:get-pr-comments`
 
 レビュー指摘に対応する前の整理に使う読み取り専用の skill である。`gh pr view <n> -R <OWNER/REPO> --comments`、`gh api --paginate repos/{owner}/{repo}/pulls/{n}/comments`、`gh pr view <n> -R <OWNER/REPO> --json reviews` に加え、GraphQL の `reviewThreads` で解決済みかどうかを取得する。コメントをスレッド単位にまとめ、解決済みのスレッドは件数だけを示す。未解決の各スレッドには、作者、`file:line`、要求の 1 文要約、推奨(担当エージェントを示した `fix`、具体的な理由を付けた `dismiss`、または `ask`)を付ける。コメント本文は `wrapUntrustedCliResponse` で包み、ボットの指摘は疑って読む。修正そのものは行わず、`babysit` か `execute` に引き渡す。
 
+---
+
 ### `stacked-delivery`
 
 - 呼び出し: `/oh-my-claudecode:stacked-delivery`
 
 変更同士が依存していてユーザーが積み上げを選んだ場合、またはレビューの都合で最下層の PR しかマージできない場合に使う。変更ごとにブランチと PR を 1 つ作り、説明文に親子関係を書く。各層をビルド・検証し、途中の層が赤ければそれを先に直す。各層の検証結果は、その結果を得た head SHA とともに検証台帳へ記録する。rebase すると head SHA が変わるため、影響を受けた層の結果は無効とし、検証をやり直す。マージは人が最下層から行い、そのたびに残りを新しい trunk に rebase して再検証する。報告にはチェーンの形、各層の検証結果、再検証した層を含める。独立した変更や単独の PR には使わない。SKILL.md は記録する値を patch-id と呼んでいるが、実体は検証台帳の `sha` 列(head SHA)であり、リポジトリ内に `git patch-id` を呼ぶ箇所はない。
+
+---
 
 ### `release`
 
@@ -608,11 +698,15 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 次の一手が、まだ分かっていない事柄に依存しているときに使う。問いを正確に述べ、リポジトリと文書を検索し、外部の SDK、フレームワーク、API については公式文書を確認し、ファイル、シンボル、呼び出し元、履歴の各方向から調べたうえで、結果を出典付きでまとめる。狭い調べ物は直接、独立した問いは並行に、規模の分からない探索は追加の調査で新しい情報が出なくなるまで続ける。出力は、問い、出典付きの結果、バージョンと日付の文脈(不明な場合は `unknown`)、未解明の点、推奨する次の一手で構成する。副作用として実装を行ってはならない。`src/workflow/registry.ts` では内部用の経路として登録されている。SKILL.md は `deep-dive`、`sciomc`、`autoresearch` がここに統合されたとしているが、前の 2 つは skill として存在せず、`autoresearch` は独立した skill として残っている。専用コードはない。
 
+---
+
 ### `external-context`
 
 - 呼び出し: `/oh-my-claudecode:external-context <search query or topic>`
 
 ベストプラクティス、ライブラリの比較、最新の実装方法など、リポジトリの外の情報が必要なときに使う。問いを 2〜5 個の観点に分け、観点ごとに `oh-my-claudecode:document-specialist` エージェント(sonnet、書き込み不可)を最大 5 つ並行に起動する。各エージェントは WebSearch と WebFetch で調べ、URL を付けて報告する。最後に、出典付きの主要な結果、観点ごとの結果、出典の一覧にまとめる。キーワードでは起動せず、明示的に呼び出す必要がある。ファイルは書かない。実行中の停止を差し止める保護レベルは `medium` である。専用コードはない。
+
+---
 
 ### `debug`
 
@@ -620,11 +714,15 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 セッションの不具合、ワークフローの破綻、分かりにくい実行時の挙動に使う。問題を読み、手元の証拠(trace のツール、状態のツール、notepad とプロジェクトメモリ、失敗しているテストやコマンド)を調べ、範囲を絞って再現し、症状と根本原因を分けて、最小の次の対応を勧める。原因を切り分ける前に大がかりな書き換えを勧めないこと、原因が製品やランタイムのバグであればそう述べることを求めている。一時的なデバッグ出力には `[DEBUG-<4hex>]` の印を付け、ログと trace からは秘密情報を除く。原因がテスト境界の欠落や誤りである場合は、`refit` と `architecture-survey` を案内する。SKILL.md はツールの名前を挙げていないが、該当するのは `trace_timeline`、`trace_summary` と `state_read` などの MCP ツールである。専用コードはない。
 
+---
+
 ### `trace`
 
 - 呼び出し: `/oh-my-claudecode:trace <observation to trace>`
 
 性能劣化、挙動の退行、設定や経路の問題など、原因が曖昧で証拠の検討が必要な問いに使う。観測を言い直して対象を特定し、意図的に異なる仮説を立てる。既定は 3 系統で、コードの経路、設定・環境・オーケストレーション、計測や前提の食い違いである。仮説ごとに `tracer` エージェント(`agents/tracer.md`、sonnet)を Claude Code のチーム機能で起動し、それぞれが支持する証拠と反する証拠を集め、決定的な未知の点と次に行うべき確認を挙げる。その後、最有力の仮説と対抗する仮説の間で反論を 1 巡行い、収束を確認して、順位付きの結論をまとめる。ファイルは書かない。エージェントの実行記録は MCP ツール `trace_timeline` と `trace_summary`(`src/tools/trace-tools.ts`)で読み、記録の実体は `.omc/state/agent-replay-{sessionId}.jsonl` である。汎用の修正ループとしては使わない。
+
+---
 
 ### `why`
 
@@ -632,17 +730,23 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 「なぜこう作られているのか」に証拠で答える。成果物は回答であり、コードは変更しない(対応が必要になった場合は `execute` か `debug` に引き渡す)。情報源は権威の高い順に、(1) 人が下した判断の原文引用、(2) `git log --follow`、`git log -S`、blame、導入時の diff によるコード履歴、(3) issue・PR・レビュースレッド(`gh issue list --state all --search`)、(4) 設定されている場合のインシデント記録や監視系の順で当たり、食い違いがあれば上位の情報源を採用してその食い違い自体を報告する。回答中の主張にはすべて **evidence**(出典あり)、**inference**(推論)、**guess**(推測)のいずれかのラベルを付け、記録が見つからない場合は「記録なし」と書く。最後に、証拠が支持する対応を 1 つ、または「対応不要」を示す。情報収集は `oh-my-claudecode:explore` に分担させてもよい。専用コードはない。
 
+---
+
 ### `how`
 
 - 呼び出し: `/oh-my-claudecode:how`
 
 「X はどう動くのか」に答える解説を 2 段階で作る。まず `oh-my-claudecode:explore` エージェント(`agents/explore.md`、`model: haiku`、書き込み不可)が入口、処理の流れ、データの形、状態、外部呼び出し、担当ファイルを `file:line` 付きで調べ、次に lead が重要なコードを読み直して解説を書く。出力は 1 段落の要約、順を追った解説、境界条件と不変条件、他サブシステムとの境界の 4 部構成で、深さは質問の大きさに合わせる。設計の良し悪しの評価は扱わず、それは `why` と `review` の担当としている。不慣れなコードの把握や、説明できないサブシステムを変更する前に使う。`teach` から部品として呼ばれる。専用コードはない。
 
+---
+
 ### `teach`
 
 - 呼び出し: `/oh-my-claudecode:teach`
 
 オンボーディングや知識移転のために、サブシステムを学習者向けに説明する。最初に学習者の前提知識(ドメインに詳しいか、言語に詳しいか、どちらでもないか)を 1 問で確認し、その深さで `how` の解説を行い、続けて `why` でその設計を形作った判断を 2〜4 件、証拠と退けられた代替案付きで示す。最後に学習者に挙動を 1 つ予測させ、外れた場合はどの層の説明をやり直すかを決める。予測は採点ではなく進行速度の調整に使う。学習者が挙動を予測できるようになった時点で終了し、網羅性は目標としない。独自のエージェントは持たず、`how` と `why` が使う `oh-my-claudecode:explore` を間接的に使う。
+
+---
 
 ### `deepinit`
 
@@ -664,6 +768,8 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 成果物の配置、評価器の実行、結果の判定は `src/autoresearch/runtime.ts` に実装されているが、テスト以外にこれらの関数を呼ぶ箇所は見つからず、ループ自体は SKILL.md の指示に従ってモデルが回す。以前の `omc autoresearch` CLI は、非推奨の通知を表示するだけになっている。`skills/research/SKILL.md` は autoresearch が `research` に統合されたように書いているが、`src/workflow/registry.ts` は独立した入口として残している。
 
+---
+
 ### `self-improve`
 
 - 呼び出し: `/oh-my-claudecode:self-improve`
@@ -673,11 +779,15 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 成果物は `.omc/self-improve/topics/default/`(トピックを指定した場合は `topics/{topic_slug}/`)以下に置かれる。`autopilot` または `ralph` の実行中は起動を拒否する。付属のスクリプトは `skills/self-improve/scripts/` にあり、パスの解決(`resolve-paths.mjs`)、変更禁止ファイルと計画の形式の検査(`validate.sh`)、進捗のグラフ化(`plot_progress.py`)を行う。ループの継続や停止条件を強制するフックのコードはなく、SKILL.md の指示だけで動く。
 
+---
+
 ### `hillclimb`
 
 - 呼び出し: `/oh-my-claudecode:hillclimb`
 
 「コールドスタートを 2 秒未満にする」のように、複数ラウンドが必要な計測可能な目標に使う。最初に指標の定義、計測コマンド、現在値を固定し、計測コマンドは途中で変えない。目標と経過は `show-me-your-work` の判断記録(`.omc/state/decision-trail-{task-slug}.tsv`)に 1 ラウンド 1 行で残す。各ラウンドでは仮説を 1 つだけ立て、ブランチで実装して計測し、`benchmark-checklist` を適用する。検証できた改善は単独のコミットとして残し、悪化や差なしの場合は revert して、分かったことを記録する。目標に到達するか頭打ちになるまで繰り返し、頭打ちの場合はそれを報告する。原因が分かっている単発の修正には使わず、ベースラインがない場合は先に計測手段を作る。評価器との契約を持つ `autoresearch` や自律的に走る `self-improve` と異なり、状態管理のコードを持たず lead が手順どおりに回す。
+
+---
 
 ### `correct`
 
@@ -685,11 +795,15 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 同じ種類の誤りが 2 回以上起きた場合に使う。材料は `<state-root>/notepads/*/problems.md`、検証台帳、レビューコメント、最近の修正コミット、Claude Code のメモリ内のフィードバック記録から集め、頻度とコストの積で順位を付ける。防止策は強い順に、(1) linter の規則またはコンパイルエラー、(2) 型による制約、(3) 実行時チェックまたはアサーション、(4) スクリプトまたは codemod、(5) プロジェクトの skill の文章、から最も上位のものを選ぶ。文章による対策は最後の手段で、上位の手段がなぜ使えなかったかを併記する。実装には解除手段を文書化し、誤りを意図的に再現して防止策がそれを捕まえる出力を示す。再現していない防止策は仮説として扱う。結果は証拠の強さに応じた判定(lint 規則や型制約の発火なら `enforcement-verified`)で検証台帳に記録する。「実際に働くことを確かめる」手順を検査するコードはなく、SKILL.md の規則としてのみ存在する。
 
+---
+
 ### `reflect`
 
 - 呼び出し: `/oh-my-claudecode:reflect`
 
 長いセッションで得た教訓を skill の修正として残すための振り返りである。lead がセッションのトランスクリプトの場所を特定し、ツールの使い方を見る tooling reviewer、判断を見る judgment reviewer、見落とした代替案を見る divergent reviewer の 3 役をバックグラウンドで同時に起動する。各レビュー役はトランスクリプトの引用付きで最大 3 件の指摘を返す。lead は指摘を統合し、証拠のないものを捨て、再発頻度で順位付けする(1 回だけなら覚え書き、毎回起きるなら skill の修正)。そのうえで、どの skill ファイルのどの節をどう書き換えるか、または `skillify` で新しい skill を作るかを提案する。適用はユーザーが承認した場合に限られ、インストール済み plugin のキャッシュ内の skill は編集せず、PR 作成や push もしない。通常の短いセッションや、単なる経過の要約(それは `ketchup`)には使わない。レビュー役のエージェント種別とモデル、トランスクリプトの取得方法は SKILL.md に書かれていない。
+
+---
 
 ### `figure-it-out`
 
@@ -707,17 +821,23 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 席を外していたユーザーに、最後の発言以降の出来事を報告する。出力は 3 部で、(1) 作業の現状と注意が必要な 1 点を述べる 1〜3 文の要約、(2) アクション項目ごとに 1 行の状況(done / failed / running / blocked)と、あれば証拠へのリンク(検証台帳の行、PR、ログのパス)、(3) セッションが待っている未解決の質問とその理由である。最後の発言以降のすべてを対象とし、失敗を省略しないこと、実行中の作業は実行中と書くこと、項目リストに物語調の段落を書かないことが規則になっている。ファイルは読み書きせず、専用コードもない。中断やクラッシュの後に成果物から状況を復元する場合は `recall` を使う。
 
+---
+
 ### `ketchup-video`
 
 - 呼び出し: `/oh-my-claudecode:ketchup-video`
 
 `ketchup` の内容を、無音で字幕付きの横長動画 1 本にまとめる。スライドは最大 10 枚で 1 枚に 1 論点とし、箇条書き・状況一覧・表だけのスライドは作らず、手元にある事実だけを使う。字幕は 1 枚につき 10 語程度の 1 行を、スライド下の固定高の帯に焼き込む。動画はスライドから作ったフレームで構成し(画面録画は使わない)、スライドが増やした語数 3 語につき 1 秒以上表示する。レンダリング後はスライドごとに 1 フレームをチャット表示の大きさで確認し、読めないスライドがあれば作り直す。返答は冒頭の 1 文、動画、エージェント自身で進められる残作業の 1 行、アクション項目の順に並べる。レンダリングに失敗した場合は 1 行でその旨を伝え、アクション項目だけを返す。SKILL.md はレンダリングに使うツールも出力先のパスも指定しておらず(「such as an mp4」「リポジトリの外」とだけ書かれている)、リポジトリ内にレンダリング用のスクリプトも存在しない。
 
+---
+
 ### `recall`
 
 - 呼び出し: `/oh-my-claudecode:recall`
 
 記憶ではなく永続化された成果物から「作業がどこまで進んでいるか」を組み立て直す。読む順序は信頼度の高い順に決まっており、(1) `.omc/notepad.md`、`.omc/project-memory.json`、モード別の状態(セッション単位の `.omc/state/sessions/{id}/` と旧形式の `.omc/state/<mode>-state.json`)、(2) 状態ルート配下の検証台帳 `state/verification-ledger.tsv` とすべての `state/decision-trail-*.tsv`、(3) トランスクリプトの末尾、(4) リポジトリの常設ルール(AGENTS.md / CLAUDE.md)である。報告は、現在地(状態ファイルに基づく)、最後に証明された事項(台帳に基づき SHA 付き)、未完了の話題、次の 1 アクションで構成し、成果物に残っていない話題は「言及されたが永続化されていない」と明記する。skill 自体を実装するコードはなく、読む対象の検証台帳は `src/features/verification-ledger/ledger.ts` が書いている。なお同ファイルの `defaultLedgerPath()` は状態ルートとプロジェクト識別子を連結してから `state/verification-ledger.tsv` を付けるため、SKILL.md が書いている既定パスと 1 階層ずれている可能性がある(実行しての確認はしていない)。
+
+---
 
 ### `session-flow`
 
@@ -726,17 +846,23 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 セッションを切り替えた後や compact の後に、現在地を確認するために使う。リポジトリの状態ではなく、ユーザーの発言とツールの結果から会話を 4〜8 段階に再構成し、各段階に状態の記号(完了、進行中、未着手、打ち切り、方針転換)と証拠への参照 1 つを付ける。証拠がない場合は `inferred` と表示する。出力は目的、段階の行、ユーザーの対応が必要な事項、次の一手で構成する。引数なしでは、段階を Claude Code の Task にも反映する。Task の件名は `[S<number>]` で始め、説明の 1 行目を `session-flow: managed stage` とし、古くなった自分の Task は削除する。`short` は目的、現在の段階、ユーザーの対応事項だけを読み取り専用で表示し、`reset` は自分が作った Task だけを削除する。助言用であり、計画や実行は行わない。`src/hooks/todo-continuation/index.ts` は、この印の付いた Task を未完了タスクとして数えない。
 
+---
+
 ### `show-me-your-work`
 
 - 呼び出し: `/oh-my-claudecode:show-me-your-work`
 
 後から人が監査する作業のために、判断の記録を残す。判断・スコープ変更・リスクの受容が生じた時点で、`ts`、`task`、`decision`、`rejected`、`evidence` の 5 列からなる行を `state/decision-trail-{task-slug}.tsv`(状態ルート配下。既定ではチェックアウトの `.omc/`)に追記する。`rejected` には退けた案とその理由を書き、検討した代替案がなければ「None considered」とする。ファイルは追記専用で書き換えず、コミットもしない。セルが `=`、`+`、`-`、`@` で始まる場合は `'` を前置し、タブと改行は空白に置き換える。最終報告ではこの記録を要約してリンクする。定型的な機械作業は判断として記録しない。このファイルを読むのは `recall`、書くのはこの skill と `hillclimb` で、いずれも SKILL.md の指示に従ってエージェントが直接読み書きする。`src/` と `scripts/` にこのファイルを扱うコードはなく、SKILL.md が使うよう指示している `withFileLock` も TypeScript のライブラリ関数(`src/lib/file-lock.ts`)としてしか存在しない。
 
+---
+
 ### `what-did-i-get-done`
 
 - 呼び出し: `/oh-my-claudecode:what-did-i-get-done`
 
 スタンドアップや週次の振り返り用に、git 履歴から自分の作業をまとめる。期間の既定は直近 7 日で、`git log --author=<you> --since=<window> --stat` を対象リポジトリごとに実行し、レビュー済みの範囲が重要な場合は `gh pr list --author <you> --state merged --search "merged:>=<window-start>" --limit 500` を加える。結果はコミット単位ではなく成果のテーマ単位にまとめ、各テーマ行にコミット範囲をリンクし、コミット数・正味の行数・追加したテスト数を数える。リネームやロックファイルの更新といった機械的な変更は分けて示すか除外し、進捗に数えない。revert の対は 0 と数えてその旨を書く。着手したが終わっていないブランチと PR は、残作業とともに挙げる。出力は 1 画面に収める。機械的な変更の判定に閾値やコマンドはなく、エージェントの判断による。専用コードはない。
+
+---
 
 ### `bro`
 
@@ -757,6 +883,8 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 
 実装は `src/tools/wiki-tools.ts` と `src/hooks/wiki/` にある。セッション開始時に索引や関連ページを文脈へ挿入するフック、セッション終了時にセッション記録のページを自動で追加するフック(設定 `wiki.autoCapture`、既定で有効)、compact 前のフックが `hooks/hooks.json` に登録されている。キーワード `wiki`、`wiki this`、`wiki add`、`wiki lint`、`wiki query` を含む依頼で起動するが、これは `scripts/keyword-detector.mjs` の正規表現によるもので、frontmatter の `triggers:` は読まれていない。カテゴリは SKILL.md では 6 種類、コードでは `reference` と `convention` を加えた 8 種類である。
 
+---
+
 ### `remember`
 
 - 呼び出し: `/oh-my-claudecode:remember`
@@ -764,6 +892,8 @@ CI が赤く、その原因が自分の変更にある場合に使う。`gh pr c
 セッション中に分かったことを、チャット履歴に埋もれさせずに保存したいときに使う。まず知見を集め、優先順位(ユーザーによる誤りの指摘と訂正、好みと指示、長く有効な事実、重複や矛盾の整理の順)で分類し、それぞれの保存先を提案してから、該当する場所だけを更新する。保存先は 3 つある。チームで長く使う知識はプロジェクトメモリ(`project-memory.json`)、短期の作業文脈は notepad(`.omc/notepad.md`)、恒久的な指示は `AGENTS.md` や `CLAUDE.md` などの文書である。1 か所にすべてを書き込まないこと、記述を簡潔にすること、不確かな事項には不確かと明記することが規則になっている。最後に、保存した内容と場所、見つかった重複や矛盾を報告する。
 
 skill 自体は分類の手順書で、専用コードはない。書き込みには MCP ツールの `project_memory_add_note`、`project_memory_add_directive`、`notepad_write_priority`、`notepad_write_working`、`notepad_write_manual` などを使うことになるが、SKILL.md はツール名を挙げていない。notepad には、セッション開始時に読み込まれる `## Priority Context`、7 日で自動削除される `## Working Memory`、削除されない `## MANUAL` の 3 つの節がある(`src/hooks/notepad/index.ts`)。
+
+---
 
 ### `skill`
 
@@ -773,11 +903,15 @@ skill 自体は分類の手順書で、専用コードはない。書き込み�
 
 これらのファイルを実際に読むのは `src/hooks/learner/` で、UserPromptSubmit フックの `scripts/skill-injector.mjs` がプロンプトと `triggers` を照合して該当する skill を挿入する。同じディレクトリを読む MCP ツールとして `list_omc_skills`、`load_omc_skills_local`、`load_omc_skills_global` もある(`src/tools/skills-tools.ts`)。コード側は `~/.omc/skills` と `.agents/skills` も走査するが、この skill の `list` は扱わない。`edit`、`remove`、`sync` を実装するコードはなく、Claude がファイルを直接操作する。関連として挙げられている `note` と `learner` は skill として存在しない。
 
+---
+
 ### `skillify`
 
 - 呼び出し: `/oh-my-claudecode:skillify`
 
 セッション中に、手間のかかった再現可能な解決手順が得られたときに使う。skill にする条件は 3 つすべてを満たすことで、5 分の検索では見つからない、このコードベースやプロジェクトに固有である、実際のデバッグや設計の労力がかかった、である。汎用的なコード片や定型文は対象にしない。まず既存の skill(同梱、`omc-learned`、`.omc/skills/`)を確認し、既存の更新(`update`)、拡張(`extend`)、廃止(`deprecate`)、分割(`split`)、新規作成(`create`)、何もしない(`none`)のいずれかを選ぶ。迷う場合は `none` とする。次に、入力、順序付きの手順、成功条件、制約と落とし穴、検証の証拠、適切な置き場所を抽出し、`name`、`description`、`triggers` を持つ frontmatter から始まるファイルの下書きを書く。曖昧な箇所には印を付ける。ユーザーが保存を求めない限り、下書きは返答として示すだけである。保存先として挙げているのは `${CLAUDE_CONFIG_DIR:-~/.claude}/skills/omc-learned/<skill-name>.md` と `.omc/skills/<skill-name>.md` で、`skill add` が作る `<name>/SKILL.md` とは形式が異なる。以前の `learner` の役割を引き継いでいる。専用コードはない。
+
+---
 
 ### `personal-mode`
 
@@ -798,6 +932,8 @@ plugin のインストール直後、npm パッケージの更新後、ローカ
 
 フラグは、`--local` と `--global` が第 1 段階だけを指定の書き込み先で実行し、`--force` が事前確認を省いて全段階を実行し、`--help` がヘルプを表示する。途中経過は `.omc/state/setup-state.json` に保存され、24 時間以内なら再開できる。`CLAUDE.md` の書き込み、バックアップ、ロールバックは `src/cli/claude-md-coordinator.ts` が担当する。MCP サーバーの登録は扱わない。CLI にも別系統の `omc setup` コマンドがある。
 
+---
+
 ### `omc-doctor`
 
 - 呼び出し: `/oh-my-claudecode:omc-doctor`
@@ -805,11 +941,15 @@ plugin のインストール直後、npm パッケージの更新後、ローカ
 
 インストールが壊れているように見えるとき、または更新後に使う。診断は 7 項目を順に行う。plugin のバージョンと導入経路、`settings.json` 類に残る古いフック登録、`hooks/*.sh` の古いスクリプト、`CLAUDE.md` の管理ブロックとバージョンのずれ、Node と設定ディレクトリの前提、plugin キャッシュの古いバージョン、以前の方式で導入されたエージェント・コマンド・skill である。古いフックが OMC 由来かどうかは、`skills/omc-doctor/node-hook-fingerprints.json` に収めた過去リリースのフック本体の SHA-256 と照合して判定する。結果は 9 行の表で報告する。診断だけで削除は行わず、修復はユーザーの確認後に限られ、削除の代わりに `.bak-<UTC time>-<pid>` への移動を使う。管理設定や MDM 由来の設定は編集しない。補助スクリプトは `scripts/omc-doctor.mjs` で、`step1`、`cache-versions`、`claude-md-version` などのサブコマンドを持つ。CLI には `omc doctor conflicts` と `omc doctor team-routing` もあるが、SKILL.md はこれらに触れていない。`CLAUDE.md` の修復では GitHub の `main` ブランチから `docs/CLAUDE.md` を取得する。
 
+---
+
 ### `hud`
 
 - 呼び出し: `/oh-my-claudecode:hud [setup|minimal|focused|full|status]`
 
 HUD が表示されないとき、または表示内容を変えたいときに使う。引数なしでは状態を表示し、未導入なら導入に進む。`setup` は、plugin の `scripts/lib/hud-wrapper-template.txt` を `~/.claude/hud/omc-hud.mjs` にコピーし、`settings.json` の `statusLine` をそのスクリプトを実行するコマンドに設定し、旧形式の `omc-hud.js` を削除して、Claude Code の再起動を案内する。`minimal`、`focused`(既定)、`full` はプリセットを切り替え、`status` は詳しい状態を表示する。表示設定は `settings.json` の `omcHud` キーに保存される。HUD が表示するのは、ralph や autopilot の状態、エージェント、todo、コンテキスト使用量、ツール呼び出し回数などで、描画は `src/hud/` が実装し、要素ごとに `src/hud/elements/` のファイルがある。`omc-setup` は HUD の導入をこの skill に任せる。コード上のプリセットには `opencode` と `dense` もあるが、SKILL.md が挙げるのは 3 つである。プリセットの切り替えは、Claude が `settings.json` を編集することで行われる。
+
+---
 
 ### `configure-notifications`
 
@@ -819,6 +959,8 @@ HUD が表示されないとき、または表示内容を変えたいときに�
 
 通知の実装は `src/notifications/` にある。コード上のイベントは `session-start`、`session-stop`、`session-end`、`session-idle`、`ask-user-question`、`agent-call`、`approval-request` の 7 種類で、後ろの 2 つは SKILL.md に出てこない。また、設定を書くだけでは通知は送られず、`OMC_TELEGRAM=1`、`OMC_DISCORD=1`、`OMC_SLACK=1` などの環境変数(`omc --telegram` などの起動オプションが設定する)でセッションごとに有効化する必要がある。秘密情報を扱うため、`src/workflow/registry.ts` ではリスク区分が `secrets-privacy` になっている。frontmatter に `triggers:` の一覧があるが、同梱 skill のこのフィールドを読むコードはない(「共通の仕組み」を参照)。関連 skill として挙げられている `configure-openclaw` は存在しない。
 
+---
+
 ### `models`
 
 - 呼び出し: `/oh-my-claudecode:models`
@@ -827,6 +969,8 @@ HUD が表示されないとき、または表示内容を変えたいときに�
 
 この skill は設定を書くだけで、チームの起動、エージェントの生成、実行中のチームの経路変更は行わない。設定は `src/config/loader.ts` が検証し、未知の役割や不正な値はエラーになる。経路の解決は `src/team/stage-router.ts` がチームの開始時に 1 回だけ行う。Claude の Task による委譲の経路(`delegationRouting`)は別の仕組みで、この skill の対象ではない。
 
+---
+
 ### `ask`
 
 - 呼び出し: `/oh-my-claudecode:ask`
@@ -834,6 +978,8 @@ HUD が表示されないとき、または表示内容を変えたいときに�
 別のモデルの意見を得たいときに使う。必ず `omc ask` を実行し、`codex` や `gemini` などの CLI を直接組み立てて呼ばないことが規則になっている。指定できる相手は `claude`、`codex`、`gemini`、`antigravity`、`grok`、`cursor`、`muse` で、それぞれの CLI が導入・認証済みである必要がある。`--agent-prompt <role>` を付けると、指定した役割の定義(パッケージの `agents/<role>.md` など)をプロンプトの先頭に加える。`omc ask`(`src/cli/ask.ts`)は `scripts/run-provider-advisor.js` を子プロセスとして実行し、このスクリプトが相手の CLI を非対話で起動して出力を取り込み、`.omc/artifacts/ask/<provider>-<slug>-<timestamp>.md` に書く。成果物には相手の名前、終了コード、作成時刻、出力から作った要約とアクション項目が入る。
 
 設定 `disableExternalLLM` が有効な場合、`claude` 以外の相手は拒否される。Codex、Gemini、Antigravity、Cursor は、承認やサンドボックスを省略するフラグ付きで起動される。この 2 点は SKILL.md に書かれていない。`/ask <provider> ...` で始まるプロンプトでは、委譲する本文に含まれるキーワードで他のモードが起動しないよう、キーワード検出が抑止される。
+
+---
 
 ### `project-session-manager`
 
