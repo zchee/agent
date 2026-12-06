@@ -41,7 +41,7 @@ A second request is needed because the candidates are only known after the first
 | `action` < 0.30 and `named` < 0.50 | None: the request does not call for a skill. Request 2 is skipped. |
 | no candidate has `fits` >= 0.70 | None: nothing directly matches. |
 | one or more candidates have `fits` >= 0.70 | Load the one the verify `Choice` rates highest among them. Confidence = its `fits`. |
-| Jev error, timeout, missing key | Fallback, reason reported. |
+| Jev error, timeout, missing key, unknown provider | Fallback, reason reported. |
 
 `action` is the mean of the three action nouls, with `prose_suffices` inverted.
 The gate earns its place on conversational turns: a question such as "what does
@@ -75,8 +75,20 @@ needs.
 
 ## Limits and cost
 
-- Jev 1.14: $0.042 per million input tokens, output free. A directory of 150
-  skills is about 9k tokens for request 1 and 1 to 2k for request 2.
+- Both requests go to one provider, TypeSafe or OpenRouter, chosen once per
+  route (`resolve_provider()`). The wire format is the same, so nothing in the
+  questions or in `decide()` depends on the provider. OpenRouter's responses
+  also carry `usage.cost`, which the result and the log report as `cost`.
+- The model is also chosen once per route (`resolve_model()`). 0.70, the gate
+  thresholds and the limits below describe Jev. Another vendor's decision model
+  on OpenRouter returns probabilities of its own calibration and has limits of
+  its own, so its numbers mean something only after `validate` has been run
+  with it. A question it refuses to answer makes the route a fallback.
+- Jev 1.14: $0.042 per million input tokens at either provider, output free
+  (OpenRouter's listing checked 2026-12-06). A directory of 150 skills is about
+  9k tokens for request 1 and 1 to 2k for request 2.
+- Through OpenRouter a full route measured 0.74 to 1.0 s where TypeSafe took
+  0.42 to 0.46 s (2026-12-06, six and five routes).
 - Typical latency is 0.1 to 0.3 s per request, and request 2 reuses request 1's
   connection. The whole route is cut off at `SKILL_ROUTER_TIMEOUT_MS`; a failed
   request is not retried, so a slow or failing API costs at most that deadline

@@ -17,8 +17,10 @@ edit files or write code, and here it is asked nothing else. All decisions
 (threshold, fallback, what to load) are made by `scripts/skill_router.py`.
 
 `$ROUTER` below means `python3 <this skill's directory>/scripts/skill_router.py`. The
-script needs only the standard library and `TYPESAFE_API_KEY` in the environment.
-Never print or read that key yourself; the script reads it.
+script needs only the standard library and one API key in the environment:
+`TYPESAFE_API_KEY` to call TypeSafe, or `OPENROUTER_API_KEY` to call Jev through
+OpenRouter (see "Choosing the provider"). Never print or read either key
+yourself; the script reads it.
 
 State (the installed copy of the script, the index, the validation cases, the
 log) lives in `~/.claude/skill-router/`. `CLAUDE_CONFIG_DIR` or `SKILL_ROUTER_HOME`
@@ -46,19 +48,68 @@ changes the evidence it sees.
   Load another one later only if the work clearly turns out to need it.
 - **`decision: fallback`**: choose skills as you would without this router. This
   covers every non-match: confidence under 70%, no suitable skill (`skill: None`),
-  a Jev error, a timeout, a missing API key. The `best candidate` on a fallback
+  a Jev error, a timeout, a missing API key, an unknown provider name. The
+  `best candidate` on a fallback
   line is for diagnosis only; do not load it on the router's word.
 
 Add `--explain` to see the gate values and each candidate's scores, or `--json`
 for the full result.
+
+## Choosing the provider
+
+Jev is served by TypeSafe and, in the same request and response format, by
+OpenRouter. The questions, the thresholds and the decision are the same on both;
+the endpoint, the key and the bill differ.
+
+| Provider | Key | Endpoint |
+|---|---|---|
+| `typesafe` | `TYPESAFE_API_KEY` | `https://api.typesafe.ai/v1/systemone` |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1/systemone` |
+
+- Name the provider with `$ROUTER --provider openrouter <command>` (the option goes
+  before the command) or with `SKILL_ROUTER_PROVIDER=openrouter`. Without either,
+  the script calls TypeSafe when `TYPESAFE_API_KEY` is set and OpenRouter when
+  only `OPENROUTER_API_KEY` is.
+- `auto status` and `setup` print the provider this environment selects and
+  whether its key is present. `route --explain` prints the provider and the
+  model that answered and, on OpenRouter, what the call cost.
+- Tell the user which provider a route used when it is not the one they named.
+  Do not switch providers to get around a failure; report the reason instead.
+
+## Choosing the model
+
+Both providers default to the alias `jev-latest`. `$ROUTER models` lists the models
+the selected provider publishes; `$ROUTER --provider openrouter models` lists the
+other provider's. TypeSafe's list can hold its aliases only; it accepts the
+versioned names too.
+
+- `$ROUTER --model <name> <command>` names the model for one command (the option
+  goes before the command). In the environment, `SKILL_ROUTER_TYPESAFE_MODEL` and
+  `SKILL_ROUTER_OPENROUTER_MODEL` name it for one provider, and `SKILL_ROUTER_MODEL`
+  for a provider whose own variable is not set. The order is: the option, the
+  provider's variable, `SKILL_ROUTER_MODEL`, `jev-latest`.
+- The providers spell the same version differently: `jev-1.14.0` at TypeSafe,
+  `jev-1.14` at OpenRouter. A name the provider does not know is an `http 400`
+  fallback on every route, so pin a version with the per-provider variables.
+- OpenRouter also serves decision models of other vendors, for example
+  `liquid/d1.2`. They answer the same questions, but the 70% threshold, the gate
+  and the size limits were set for Jev, and the request and the skill directory
+  then go to that vendor too. Get the user's agreement to send the directory
+  there first, then run `$ROUTER --provider openrouter --model <name> validate`
+  before relying on the model.
+- `auto status` prints the model this environment selects. `route --explain`
+  prints the model that answered and, when it differs, the name that was asked
+  for. The hook's note and the one-line announcement say "Jev" whichever model
+  answered; name the model yourself when it is not a Jev model.
 
 ## First-time setup in a workspace
 
 Work through these in order. Automatic routing stays OFF throughout; setup never
 enables it.
 
-1. **Tell the user what leaves the machine** (see "What is sent to TypeSafe"),
-   unless they already asked for routing with Jev, which is the permission.
+1. **Tell the user what leaves the machine and to which provider** (see "What
+   leaves the machine"), unless they already asked for routing with Jev through
+   that provider, which is the permission.
 2. **Install and index.** Run `$ROUTER setup`. It copies the script to
    `~/.claude/skill-router/skill_router.py` (a stable path for the hook and for
    commands the user types), scans the installed skills (personal, project and
@@ -157,9 +208,14 @@ slash commands, on very short prompts, and on prompts not typed by the user.
 - It applies to sessions started after the change. `/hooks` shows whether a
   running session has it.
 - Latency: two small requests on one connection, about 0.4 s per routed prompt
-  and about 0.05 s for a skipped one, cut off at `SKILL_ROUTER_TIMEOUT_MS`
+  (about 0.8 s through OpenRouter) and about 0.05 s for a skipped one, cut off
+  at `SKILL_ROUTER_TIMEOUT_MS`
   (default 2000). Past the deadline the turn proceeds untouched.
-- Turn it on only when the user asks: it sends every prompt to TypeSafe.
+- The hook picks the provider and the model from its own environment, which is
+  not always the shell `auto status` ran in. `$ROUTER --provider openrouter auto on`
+  writes the provider into the hook command, and `--model <name>` writes the
+  model together with its provider. `auto on` without the options removes both.
+- Turn it on only when the user asks: it sends every prompt to the provider.
 
 ## Commands to give the user
 
@@ -169,17 +225,23 @@ default one):
 | Purpose | Command |
 |---|---|
 | Test one request | `python3 ~/.claude/skill-router/skill_router.py route "<request>" --explain` |
+| Test one request through OpenRouter | `python3 ~/.claude/skill-router/skill_router.py --provider openrouter route "<request>" --explain` |
+| List the models of a provider | `python3 ~/.claude/skill-router/skill_router.py --provider openrouter models` |
+| Test one request with another model | `python3 ~/.claude/skill-router/skill_router.py --model jev-1.13.0 route "<request>" --explain` |
 | Run the validation set | `python3 ~/.claude/skill-router/skill_router.py validate` |
 | Enable automatic routing | `python3 ~/.claude/skill-router/skill_router.py auto on` |
 | Disable automatic routing | `python3 ~/.claude/skill-router/skill_router.py auto off` |
 | Check the state | `python3 ~/.claude/skill-router/skill_router.py auto status` |
 | Refresh the directory | `python3 ~/.claude/skill-router/skill_router.py index` |
 
-## What is sent to TypeSafe
+## What leaves the machine
 
 Each routing call sends the request text (first 4,000 characters) and the skill
 directory (names, descriptions, and for the few finalists the opening of their
-SKILL.md) to `api.typesafe.ai`, billed to the user's `TYPESAFE_API_KEY`. A call
+SKILL.md) to the provider: `api.typesafe.ai`, billed to the user's
+`TYPESAFE_API_KEY`, or `openrouter.ai`, billed to their `OPENROUTER_API_KEY`.
+OpenRouter passes the request on to the vendor of the selected model (TypeSafe
+for Jev), so both companies see it. A call
 costs well under a tenth of a cent at the published per-token price. For each
 `route` and hook call the local log `~/.claude/skill-router/route.jsonl` keeps the
 decision, latency and a hash of the request, not its text.
@@ -196,6 +258,8 @@ of the questions:
    the `fits` score? Read `references/design.md` for what each number means, how
    large directories are split into domain groups, and which changes are safe.
 
-Environment switches: `SKILL_ROUTER_TIMEOUT_MS`, `SKILL_ROUTER_MODEL` (pin a version
-such as `jev-1.14.0` once thresholds matter to you; the default alias moves with
-releases), `SKILL_ROUTER_HOME` (state directory), `--project <dir>`.
+Environment switches: `SKILL_ROUTER_PROVIDER` (`typesafe` or `openrouter`),
+`SKILL_ROUTER_TIMEOUT_MS`, `SKILL_ROUTER_TYPESAFE_MODEL`, `SKILL_ROUTER_OPENROUTER_MODEL`
+and `SKILL_ROUTER_MODEL` (pin a version once thresholds matter to you; the default
+alias moves with releases, see "Choosing the model"), `SKILL_ROUTER_HOME` (state
+directory), `--project <dir>`.
