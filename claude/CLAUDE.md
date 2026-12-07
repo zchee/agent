@@ -201,17 +201,20 @@ have every such lane state its model on line 1 of its report, then check it.
 Available ids and the lane they are for (the lead may use them whenever it
 judges them useful, without asking each time):
 
-| id | lane |
-|---|---|
-| `claude-gpt-6.1-sol-fast` | code review and verification (`omc-configured-code-reviewer-*`, `omc-configured-verifier-*` agent types); runbook and evidence verification |
-| `claude-gpt-6.1-sol-ultrafast` | the same lane types when the scope is one residual or a re-check and speed matters more than depth |
-| `claude-gpt-6-astra-fast` | second opinion when sol and the lead disagree |
-| `claude-gpt-6.2-sol-fast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-fast-*` agent types) |
-| `claude-gpt-6.2-astra-fast[1m]` | complex tasks: architecture, critique, code review, verification and execution (`gpt62-astra-fast-*` agent types) |
-| `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) |
-| `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) |
-| `claude-grok-4.7-fast[1m]` | security reviews (`~/.claude/agents/grok-fast-security-reviewer.md`; the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line |
-| `claude-grok-4.7[1m]` | security reviews through the team runtime (`omc-configured-security-reviewer-*` agent type) |
+| id | lane | agent definition file |
+|---|---|---|
+| `claude-gpt-6.1-terra-fast[1m]` | simple tasks: code review, verification and execution (`gpt61-terra-fast-*` agent types) | `~/.claude/agents/gpt61-terra-fast-{code-reviewer,executor,verifier}.md` |
+| `claude-gpt-6.2-sol[1m]` | implementation and tests (`gpt62-sol-executor`) | `~/.claude/agents/gpt62-sol-executor.md` |
+| `claude-gpt-6.2-sol-fast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-fast-*` agent types) | `~/.claude/agents/gpt62-sol-fast-{code-reviewer,executor,verifier}.md` |
+| `claude-gpt-6.2-sol-ultrafast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-ultrafast-*` agent types) | `~/.claude/agents/gpt62-sol-ultrafast-{code-reviewer,executor,verifier}.md` |
+| `claude-gpt-6.2-astra[1m]` | complex tasks: code review, verification and execution (`gpt62-astra-{code-reviewer,executor,verifier}` agent types) | `~/.claude/agents/gpt62-astra-{code-reviewer,executor,verifier}.md` |
+| `claude-gpt-6.2-astra-fast[1m]` | complex tasks: architecture, critique, code review, verification and execution (`gpt62-astra-fast-*` agent types) | `~/.claude/agents/gpt62-astra-fast-{architect,code-reviewer,critic,executor,verifier}.md` |
+| `claude-gpt-6.2-astra-ultrafast[1m]` | complex tasks: architecture, critique, code review, verification and execution (`gpt62-astra-ultrafast-*` agent types) | `~/.claude/agents/gpt62-astra-ultrafast-{architect,code-reviewer,critic,executor,verifier}.md` |
+| `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) | `~/.claude/agents/gemini4-hydrogen-executor.md` |
+| `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) | `~/.claude/agents/gemini4-carbon-{architect,code-reviewer,critic,executor,verifier}.md` |
+| `claude-gemini-4-neon[1m]` | architecture, critique, code review, verification and execution (`gemini4-neon-*` agent types) | `~/.claude/agents/gemini4-neon-{architect,code-reviewer,critic,executor,verifier}.md` |
+| `claude-grok-4.7-fast[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/grok-fast-security-reviewer.md` |
+| `claude-opus-5-5[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
 Fixed by the same instructions: implementing lanes stay Claude (opus
 unless the task says otherwise); a lane that holds live keys, kubeconfigs
