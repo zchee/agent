@@ -213,7 +213,7 @@ judges them useful, without asking each time):
 | `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) | `~/.claude/agents/gemini4-hydrogen-executor.md` |
 | `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) | `~/.claude/agents/gemini4-carbon-{architect,code-reviewer,critic,executor,verifier}.md` |
 | `claude-gemini-4-neon[1m]` | architecture, critique, code review, verification and execution (`gemini4-neon-*` agent types) | `~/.claude/agents/gemini4-neon-{architect,code-reviewer,critic,executor,verifier}.md` |
-| `claude-gpt-daybreak-blue-latest[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt-daybreak-blue-security-reviewer.md` |
+| `claude-gpt-daybreak-blue-latest[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing was intermittent on the earlier grok id and has not been measured on this id, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt-daybreak-blue-security-reviewer.md` |
 | `claude-opus-5-5[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
 Fixed by the same instructions: implementing lanes default to Claude (opus
