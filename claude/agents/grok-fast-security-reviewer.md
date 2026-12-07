@@ -1,5 +1,5 @@
 ---
-name: grok-security-reviewer
+name: grok-fast-security-reviewer
 description: Security vulnerability detection specialist (OWASP Top 10, secrets, unsafe patterns)
 model: "claude-grok-4.7-fast[1m]"
 level: 3
