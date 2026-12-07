@@ -531,7 +531,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 ### Python scripts
 
 When creating a temporary Python script for a specific task, use the `uv` shebang to make any necessary third-party packages available for that task.
-<doc path="https://docs.astral.sh/uv/guides/scripts/#using-a-shebang-to-create-an-executable-file">
+Reference: <https://docs.astral.sh/uv/guides/scripts/#using-a-shebang-to-create-an-executable-file>
 
 <example>
 
