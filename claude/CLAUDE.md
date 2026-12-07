@@ -618,6 +618,3 @@ from rich.pretty import pprint
 - **Verification by class:**
   - Ambiguous or high-risk work: verify before claiming completion and keep iterating if verification fails; keep authoring and review as separate passes; never self-approve in the same active context, use `code-reviewer` or `verifier` for the approval pass; collect verifier evidence before concluding.
   - Routine work: do one sanity check and commit to the decision; use no separate review or approval lane; proceed immediately to execution or the final response. Finish with zero pending tasks and passing tests.
-- **Fast Convergence:** Select the first sound approach that meets the requirements and proceed immediately to execution or final response.
-- **Minimal Verification:** Perform a single sanity check on your logic. If no critical flaws exist, commit to the decision.
-- **Proportional Depth:** Resolve routine queries and standard tool calls in 1-2 reasoning steps. Reserve multi-step deep analysis strictly for ambiguous or high-risk tasks.
