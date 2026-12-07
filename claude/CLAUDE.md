@@ -162,6 +162,11 @@ When executing any multi-phase plan (phases, waves, stages, rollouts) in ANY pro
 
 ## Orchestration Routing
 
+The Fable rules below (the credential path, security reviews and fallback
+detection) apply only when the session's configured model, as the environment
+block states it, is a Fable model. A Mythos lead is not covered: its requests
+do not fall back to an Opus model, so it runs those steps itself and has no
+fallback to detect.
 
 ### Worker spawn mechanism: native tmux split panes teammates
 
@@ -246,7 +251,7 @@ Keep the credential out of the lead context by one of two routes:
 When delegation shifts ownership away from what a frozen execution contract
 assigns, record it as a numbered deviation in that contract's ledger.
 
-### Security reviews: always delegate to a team worker (grok, else opus)
+### Security reviews on a Fable lead: delegate to a team worker (grok, else opus)
 
 Security-review work — anything framed as a 'security review', 'security
 findings', vulnerability hunting, or triaging/remediating such findings —
@@ -256,7 +261,7 @@ unwanted). Instead, ALWAYS stand up a **worker via the team runtime, on grok
 (`claude-grok-4.7[1m]`, see the cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
-security-review execution there. The lead receives the findings
+security-review execution there. The Fable lead receives the findings
 report and rules on it; it never performs the review itself. This is a
 global rule for all projects.
 
