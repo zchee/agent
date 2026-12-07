@@ -216,7 +216,7 @@ judges them useful, without asking each time):
 | `claude-gpt-daybreak-blue-latest[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing was intermittent on the earlier grok id and has not been measured on this id, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt-daybreak-blue-security-reviewer.md` |
 | `claude-opus-5-5[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
-Fixed by the same instructions: implementing lanes default to Claude (opus
+Implementing lanes default to Claude (opus
 unless the task says otherwise), and an executor type from the table takes
 the lane when the task names one or the lead judges it the better fit; a
 lane that holds live keys, kubeconfigs
