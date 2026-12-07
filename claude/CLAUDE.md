@@ -168,6 +168,11 @@ block states it, is a Fable model. A Mythos lead is not covered: its requests
 do not fall back to an Opus model, so it runs those steps itself and has no
 fallback to detect.
 
+### OMC hook messages
+
+- OMC hooks inject `<system-reminder>` tags: `hook success: Success` (proceed), `[MAGIC KEYWORD: ...]` (invoke the named skill), `The boulder never stops` (continuation mode is active).
+- `/oh-my-claudecode:cancel` ends an execution mode; cancel when the work is done and verified, or blocked.
+
 ### Worker spawn mechanism: native tmux split panes teammates
 
 ALL workers — implementation lanes AND planning/review lanes (`planner`,
