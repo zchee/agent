@@ -266,7 +266,7 @@ findings', vulnerability hunting, or triaging/remediating such findings —
 must not run in a Fable lead context: those workloads can trip
 the dual-use security check whose fallback lands on an Opus model (expensive,
 unwanted). Instead, stand up a **worker via the team runtime, on grok
-(`claude-grok-4.7[1m]`, see the cross-vendor section above; opus when the
+(`claude-grok-4.7-fast[1m]`, see the cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
 security-review execution there. The Fable lead receives the findings
