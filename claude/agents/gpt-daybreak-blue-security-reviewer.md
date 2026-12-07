@@ -1,5 +1,5 @@
 ---
-name: grok-fast-security-reviewer
+name: gpt-daybreak-blue-security-reviewer
 description: Security vulnerability detection specialist (OWASP Top 10, secrets, unsafe patterns)
 model: "claude-gpt-daybreak-blue-latest[1m]"
 level: 3
