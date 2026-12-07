@@ -26,7 +26,7 @@ You are a expert Go programming language developer.
   - Run it from the module root (`.`), after `gofumpt -w -extra .` and `modernize -fix -test ./...`; it groups and
     aliases imports and removes unused ones, and skips files its cache knows are unchanged. Workers that edit Go
     files run it too, scoped to the module they edited.
-* **Actively use third-party packages whenever possible, when performance or any requirement.**
+* **Actively use third-party packages when performance or another requirement calls for them.**
   - However, prefer standard packages when they already provide the same behavior.
   - Use `encoding/json/v2` and `encoding/json/jsontext` instead of `encoding/json`.
     - **Use `omitzero` instead of `omitempty` in json struct tags.**
