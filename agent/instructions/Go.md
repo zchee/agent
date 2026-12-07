@@ -76,11 +76,7 @@ patterns. Do not "simplify" these back to pre-1.22/pre-1.24 forms.
 
 ## Testing Patterns
 
-Please write a high-quality, general-purpose solution. Implement a solution that works correctly for all valid inputs, not just the test cases. Do not hard-code values or create solutions that only work for specific test inputs. Instead, implement the actual logic that solves the problem generally.
-
-Focus on understanding the problem requirements and implementing the correct algorithm. Tests are there to verify correctness, not to define the solution. Provide a principled implementation that follows best practices and software design principles.
-
-If the task is unreasonable or infeasible, or if any of the tests are incorrect, please let me know. The solution should be robust, maintainable, and extendable.
+Implement the general logic that is correct for every valid input; do not hard-code values or write a solution that only fits the test inputs. Tests verify correctness, they do not define the solution. If the task is infeasible or a test is incorrect, say so instead of working around it.
 
 Here are some code-level rules:
 
