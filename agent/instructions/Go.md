@@ -87,7 +87,7 @@ Here are some code-level rules:
 - For tests that require an API key, first implement mock tests, and then implement test cases that actually make API calls controlled by environment variables or similar methods.
 * Use `{t,b}.Context()` instead of `context.Background()`.
 * Test cases are defined as: `tests := map[string]struct{...}{...}`
-  - The string key is the test case name following the naming convention above
+  - The string key is the test case name, prefixed with the expected outcome as in the example below (`success: ...`, `error: ...`)
   - This applies to all test types: unit tests, integration tests, E2E tests
   - Example:
     ```go
