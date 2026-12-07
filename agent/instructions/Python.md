@@ -42,7 +42,7 @@ Do another pass over the code if you believe it is not fully optimized.
 - Never use emoji, or unicode that emulates emoji (e.g. ✓, ✗). The only exception is when writing tests and testing the impact of multibyte characters.
 - Limit line length to 88 characters (ruff formatter standard)
 - Avoid including redundant comments which are tautological or self-demonstating (e.g. cases where it is easily parsable what the code does at a glance so the comment does)
-- Avoid including comments which leak what this file contains, or leak the original user prompt, ESPECIALLY if it's irrelevant to the output code.
+- Avoid including comments which leak what this file contains, or leak the original user prompt, especially if it's irrelevant to the output code.
 
 ## Documentation
 
@@ -144,7 +144,7 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 
 ## MCP server
 
-* **Actively use the `basedpyright` MCP server.**
+* **Use the `basedpyright` MCP server.**
 
 ## Before Committing
 

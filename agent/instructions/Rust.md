@@ -13,7 +13,7 @@ All code you write must be fully optimized.
 - Following proper style conventions for Rust (e.g. maximizing code reuse (DRY))
 - No extra code beyond what is absolutely necessary to solve the problem the user provides (i.e. no technical debt)
   - If a crate can be imported to significantly reduce the amount of new code required to implement a function at optimal performance, and the crate itself is does not have much overhead, always use the crate instead.
-  - **Crates are the Rust idiom — search before you write.** Before hand-rolling any behavior, FIRST search the `crates` MCP server (`search_crates` / `get_crate_info` / `get_crate_documentation`) for an existing crate that fits the required behavior. Hand-roll only when no fitting crate passes the project's license policy and a basic maintenance check, and record that reason where the hand-rolled code lives. This is a global rule for all Rust work.
+  - **Crates are the Rust idiom — search before you write.** Before hand-rolling any behavior, first search the `crates` MCP server (`search_crates` / `get_crate_info` / `get_crate_documentation`) for an existing crate that fits the required behavior. Hand-roll only when no fitting crate passes the project's license policy and a basic maintenance check, and record that reason where the hand-rolled code lives. This is a global rule for all Rust work.
   - Before adding a crate, check whether the functionality has since been stabilized in `std` (e.g. `LazyLock`, `OnceLock`, async fn in traits). Prefer `std` over third-party crates when equivalent.
 
 </core_principles>
@@ -81,7 +81,7 @@ All code you write must be fully optimized.
 - Limit line length to 100 characters (rustfmt default); use rustfmt `style_edition = "2024"`
 - Assume the user is a Python expert, but a Rust novice. Include additional code comments around Rust-specific nuances that a Python developer may not recognize.
 - Avoid including redundant comments which are tautological or self-demonstrating (e.g. cases where it is easily parsable what the code does at a glance or its function name giving sufficient information as to what the code does, so the comment does nothing other than waste user time)
-- Avoid including comments which leak what this file contains, or leak the original user prompt, ESPECIALLY if it's irrelevant to the output code.
+- Avoid including comments which leak what this file contains, or leak the original user prompt, especially if it's irrelevant to the output code.
 
 </code_style>
 
@@ -274,8 +274,8 @@ let Some(config) = load_config(path) else {
 - Pass `--config ~/.config/rust/config.dev.toml` to cargo for any dev/test-profile invocation (`cargo build`, `cargo test`, `cargo nextest run`, `cargo clippy`, `cargo check`), e.g. `cargo --config ~/.config/rust/config.dev.toml nextest run`. It redirects `target-dir` to tmpfs (`/Volumes/tmpfs/`) and disables incremental for dev/test. Do not pass it for release builds intended to produce artifacts in the project `target/`.
 - Use `cargo nextest run` (fall back to `cargo test`) for running tests
 - For projects which build a Python package, never build with `cargo build --features python`: this will always fail. Instead, always use `maturin`.
-- Never use the `Explore` tool for `Cargo.lock`: it is large and irrelevant. Read `Cargo.lock` **ONLY** if it's extremely relevant.
-- **GitHub Actions runner-label exception:** when a required tool rejects an allowed `runs-on` image (e.g. CodSpeed's runner refuses `ubuntu-26.04` with "Unsupported system"), pin that one job to the newest NAMED image the tool supports (never `*-latest`) and state the constraint and its retirement condition in a comment beside the pin.
+- Never use the `Explore` tool for `Cargo.lock`: it is large and irrelevant. Read `Cargo.lock` only if it's extremely relevant.
+- **GitHub Actions runner-label exception:** when a required tool rejects an allowed `runs-on` image (e.g. CodSpeed's runner refuses `ubuntu-26.04` with "Unsupported system"), pin that one job to the newest named image the tool supports (never `*-latest`) and state the constraint and its retirement condition in a comment beside the pin.
 
 </tools>
 

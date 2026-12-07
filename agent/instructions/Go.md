@@ -92,7 +92,7 @@ Here are some code-level rules:
 * Use `{t,b}.Context()` instead of `context.Background()`.
 * Test cases are defined as: `tests := map[string]struct{...}{...}`
   - The string key is the test case name following the naming convention above
-  - This applies to ALL test types: unit tests, integration tests, E2E tests
+  - This applies to all test types: unit tests, integration tests, E2E tests
   - Example:
     ```go
         tests := map[string]struct {
@@ -112,4 +112,4 @@ Here are some code-level rules:
 
 ## MCP server
 
-* **Actively use the `gopls` MCP server.**
+* **Use the `gopls` MCP server.**
