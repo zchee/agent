@@ -2,7 +2,7 @@
 
 - **This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
 - **Keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
-  - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one ONLY when that prompt explicitly asks for it.**
+  - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one only when that prompt explicitly asks for it.**
   - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese.
 - **Before any tool calls for a multi-step task, send a short user-visible update that acknowledges the request and states the first step. Keep it to one or two sentences.**
 
@@ -152,7 +152,7 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
 
 ## Plan Status Reporting
 
-When executing any multi-phase plan (phases, waves, stages, rollouts) in ANY project, render the current state as Markdown tables at every phase-relevant moment — a wave/stage completing, a user-ordered pause or resume, a phase transition, or the user asking where things stand. Format:
+When executing any multi-phase plan (phases, waves, stages, rollouts) in any project, render the current state as Markdown tables at every phase-relevant moment — a wave/stage completing, a user-ordered pause or resume, a phase transition, or the user asking where things stand. Format:
 
 - **Phase table**: every phase with a one-line description and status marker (✅ done / 🔶 in progress / ⏸ paused / 🔜 not started), plus landed commit hashes or artifacts where they exist.
 - **Wave/stage table**: when the active phase has internal waves/stages, expand it inline (between the phase rows or directly after) with lane/task composition, description, landed commits, and per-wave status.
@@ -175,7 +175,7 @@ fallback to detect.
 
 ### Worker spawn mechanism: native tmux split panes teammates
 
-ALL workers — implementation lanes AND planning/review lanes (`planner`,
+All workers — implementation lanes and planning/review lanes (`planner`,
 `architect`, `critic`, `verifier`, author lanes) — launch as Claude Code
 native tmux split panes teammates: the Agent tool with a distinct `name` and no
 `isolation` param. Never `in-process` by default, never separate tmux server,
@@ -260,9 +260,9 @@ assigns, record it as a numbered deviation in that contract's ledger.
 
 Security-review work — anything framed as a 'security review', 'security
 findings', vulnerability hunting, or triaging/remediating such findings —
-must NOT run in a Fable lead context: those workloads can trip
+must not run in a Fable lead context: those workloads can trip
 the dual-use security check whose fallback lands on an Opus model (expensive,
-unwanted). Instead, ALWAYS stand up a **worker via the team runtime, on grok
+unwanted). Instead, stand up a **worker via the team runtime, on grok
 (`claude-grok-4.7[1m]`, see the cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
@@ -479,7 +479,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 
 ### File naming conventions
 
-- **YAML files MUST use the `.yaml` extension, never `.yml`.** `.yaml` is the spelling the YAML specification itself recommends; `.yml` is a legacy DOS 8.3 holdover.
+- **YAML files use the `.yaml` extension, never `.yml`.** `.yaml` is the spelling the YAML specification itself recommends; `.yml` is a legacy DOS 8.3 holdover.
   - Applies to new files and to renames: `ci.yml` → `ci.yaml`.
   - Exception: keep `.yml` where a tool recognizes only that spelling (e.g. `.gitlab-ci.yml`). State the constraint rather than renaming and breaking it.
 
@@ -506,7 +506,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
     major; patch and minor releases within it are picked up automatically, so a
     full version pin freezes the workflow at whatever was current the day it was
     written and turns every upstream fix into a manual edit.
-- **`runs-on` may ONLY be one of:** `ubuntu-26.04` (Linux), `xcode-27` (macOS), `windows-2025` (Windows). Never `*-latest` and never any other label.
+- **`runs-on` is one of:** `ubuntu-26.04` (Linux), `xcode-27` (macOS), `windows-2025` (Windows). Never `*-latest` and never any other label.
 - **Write YAML sequences in block style (`- item`, one per line), never flow style (`[a, b]`).**
   Applies to every list in a workflow file: `branches`, `tags`, `paths`, matrix values, `with:` lists.
   A one-element flow list is the common slip; it still becomes a block sequence.
