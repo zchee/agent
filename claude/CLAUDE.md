@@ -188,7 +188,7 @@ Workers run via Claude Code's native `tmux` teammateMode through the
 `/oh-my-claudecode:team` method — the Agent tool with a distinct
 `name` — the only prescribed method, for every lead type.
 
-### Cross-vendor worker models (GPT, Gemini, grok) through the model gateway
+### Cross-vendor worker models (GPT, Gemini) through the model gateway
 
 The local model gateway (`model-gateway` skill) exposes non-Anthropic models
 to the Agent tool under Claude-style ids. They are reachable **only while
@@ -213,7 +213,7 @@ judges them useful, without asking each time):
 | `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) | `~/.claude/agents/gemini4-hydrogen-executor.md` |
 | `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) | `~/.claude/agents/gemini4-carbon-{architect,code-reviewer,critic,executor,verifier}.md` |
 | `claude-gemini-4-neon[1m]` | architecture, critique, code review, verification and execution (`gemini4-neon-*` agent types) | `~/.claude/agents/gemini4-neon-{architect,code-reviewer,critic,executor,verifier}.md` |
-| `claude-grok-4.7-fast[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/grok-fast-security-reviewer.md` |
+| `claude-gpt-daybreak-blue-latest[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing is intermittent, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/grok-fast-security-reviewer.md` |
 | `claude-opus-5-5[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
 Fixed by the same instructions: implementing lanes default to Claude (opus
@@ -261,14 +261,14 @@ Keep the credential out of the lead context by one of two routes:
 When delegation shifts ownership away from what a frozen execution contract
 assigns, record it as a numbered deviation in that contract's ledger.
 
-### Security reviews on a Fable lead: delegate to a team worker (grok, else opus)
+### Security reviews on a Fable lead: delegate to a team worker (GPT Daybreak Blue, else opus)
 
 Security-review work — anything framed as a 'security review', 'security
 findings', vulnerability hunting, or triaging/remediating such findings —
 must not run in a Fable lead context: those workloads can trip
 the dual-use security check whose fallback lands on an Opus model (expensive,
-unwanted). Instead, stand up a **worker via the team runtime, on grok
-(`claude-grok-4.7-fast[1m]`, see the cross-vendor section above; opus when the
+unwanted). Instead, stand up a **worker via the team runtime, on GPT Daybreak Blue
+(`claude-gpt-daybreak-blue-latest[1m]`, see the cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
 security-review execution there. The Fable lead receives the findings
