@@ -9,10 +9,14 @@
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
     "CLAUDE_CODE_SCROLL_SPEED": "2",
     "CLAUDE_CODE_SHELL": "/opt/homebrew/bin/bash",
+    "OMC_ANTIGRAVITY_TIMEOUT_MS": "1500000",
+    "OMC_ASK_ANTIGRAVITY_MODEL": "gemini-4-carbon-high",
     "OMC_GIT_GUARDRAILS": "0",
     "OMC_JEV": "all:active",
     "OMC_PLUGIN_ROOT": "/Users/zchee/src/github.com/Yeachan-Heo/oh-my-claudecode",
     "OMC_READ_BUDGET": "off",
+    "SKILL_ROUTER_MODEL": "jev-latest",
+    "SKILL_ROUTER_PROVIDER": "typesafe",
     "TRACE_TO_LANGSMITH": "false"
   },
   "includeCoAuthoredBy": true,
@@ -25,7 +29,7 @@
     ],
     "defaultMode": "bypassPermissions"
   },
-  "model": "claude-fable-5-2[1m]",
+  "model": "claude-mythos-5-2",
   "fallbackModel": [
     "claude-fable-5-2"
   ],
@@ -105,15 +109,6 @@
         ]
       },
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cmd=$(jq -r '.tool_input.command'); if echo \"$cmd\" | grep -qE '(^|[;&|(] *)find( |$)'; then echo 'In this repo, use fd (https://github.com/sharkdp/fd) instead of find. e.g. find . -name \"*.js\" -> fd -e js / find . -type d foo -> fd -t d foo' >&2; exit 2; fi"
-          }
-        ]
-      },
-      {
         "hooks": [
           {
             "type": "command",
@@ -185,7 +180,7 @@
   "defaultShell": "bash",
   "statusLine": {
     "type": "command",
-    "command": "/opt/homebrew/bin/bash ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud-cache.sh ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud.mjs"
+    "command": "sh ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud-cache.sh ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud.mjs"
   },
   "enabledPlugins": {
     "clangd-lsp@claude-plugins-official": true,
@@ -194,14 +189,13 @@
     "gopls-lsp@claude-plugins-official": true,
     "lua-lsp@claude-plugins-official": true,
     "mattpocock-skills@claude-plugins-official": true,
-    "plugin-dev@claude-plugins-official": false,
+    "plugin-dev@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": true,
     "rust-analyzer-lsp@claude-plugins-official": true,
     "security-guidance@claude-plugins-official": false,
     "skill-creator@claude-plugins-official": true,
     "swift-lsp@claude-plugins-official": true,
     "typescript-lsp@claude-plugins-official": true,
-    "agent-browser@agent-browser": true,
     "agentctl-remote-control@agentctl": true,
     "ast-grep@ast-grep-marketplace": true,
     "build-macos-apps@openai-curated": false,
@@ -225,7 +219,11 @@
     "terminal-mac@terminal-mac": true,
     "demolab@demolab": true,
     "claude-security@claude-plugins-official": true,
-    "pstack@cursor-plugins": true
+    "codemender-security@codemender-security": true,
+    "ui-ux-pro-max@ui-ux-pro-max-skill": true,
+    "agent-browser@agent-browser": true,
+    "1password@anthropic-plugin-directory": true,
+    "op-secrets@anthropic-plugin-directory": false
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
@@ -354,16 +352,22 @@
         "repo": "google-gemini/demolab"
       }
     },
-    "cursor-plugins": {
-      "source": {
-        "source": "git",
-        "url": "https://github.com/cursor/plugins.git"
-      }
-    },
     "huggingface-skills": {
       "source": {
         "source": "github",
         "repo": "huggingface/skills"
+      }
+    },
+    "codemender-security": {
+      "source": {
+        "source": "github",
+        "repo": "edwardc-gcp/codemender-security"
+      }
+    },
+    "ui-ux-pro-max-skill": {
+      "source": {
+        "source": "github",
+        "repo": "nextlevelbuilder/ui-ux-pro-max-skill"
       }
     }
   },
@@ -387,17 +391,14 @@
     "claude-opus-4-8": {
       "effortLevel": "xhigh"
     },
-    "claude-opus-5": {
+    "claude-opus-5-5": {
       "effortLevel": "high"
     },
-    "claude-opus-5-5": {
-      "effortLevel": "xhigh"
-    },
-    "claude-sonnet-5": {
-      "effortLevel": "xhigh"
-    },
     "claude-sonnet-5-5": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high"
+    },
+    "claude-gpt-6.2-sol": {
+      "effortLevel": "high"
     },
     "claude-gpt-6.2-sol-fast": {
       "effortLevel": "high"
@@ -405,11 +406,20 @@
     "claude-gpt-6.2-sol-ultrafast": {
       "effortLevel": "high"
     },
+    "claude-gpt-6.2-astra": {
+      "effortLevel": "high"
+    },
     "claude-gpt-6.2-astra-fast": {
       "effortLevel": "high"
     },
     "claude-gpt-6.2-astra-ultrafast": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high"
+    },
+    "claude-gemini-4-neon": {
+      "effortLevel": "high"
+    },
+    "claude-gemini-4-carbon": {
+      "effortLevel": "high"
     },
     "grok-4.7": {
       "effortLevel": "xhigh"
@@ -417,11 +427,8 @@
     "grok-4.7-fast": {
       "effortLevel": "xhigh"
     },
-    "claude-gemini-4-neon": {
-      "effortLevel": "xhigh"
-    },
-    "claude-gemini-4-carbon": {
-      "effortLevel": "xhigh"
+    "claude-mythos-5-2": {
+      "effortLevel": "high"
     }
   },
   "autoCompactWindow": 900000,
@@ -445,7 +452,7 @@
     },
     "decision-compaction@claude-code-mods": {
       "options": {
-        "provider": "google",
+        "provider": "typesafe",
         "model": "",
         "providerDecision": false,
         "compactAtPercent": 70,
