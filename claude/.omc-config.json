@@ -1,8 +1,9 @@
 {
-  "taskTool": "beads-rust",
+  "taskTool": "builtin",
+  "claudeMdEnabled": false,
   "taskToolConfig": {
-    "injectInstructions": true,
-    "useMcp": true
+    "injectInstructions": false,
+    "useMcp": false
   },
   "configuredAt": "2026-08-24T13:37:32Z",
   "notifications": {
@@ -10,7 +11,7 @@
     "verbosity": "verbose"
   },
   "hudEnabled": true,
-  "nodeBinary": "/opt/local/var/nodenv/versions/24/bin/node",
+  "nodeBinary": "/opt/local/var/nodenv/versions/26/bin/node",
   "team": {
     "ops": {
       "maxAgents": 20,
