@@ -24,6 +24,7 @@ security/
 session-env/
 sessions/
 shell-snapshots/
+/skill-router/
 skills/.trash/
 state/
 tasks/
