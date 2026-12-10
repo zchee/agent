@@ -91,14 +91,6 @@
             "command": "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/question-prompt-submit.sh"
           }
         ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/keyword-detector.mjs\""
-          }
-        ]
       }
     ],
     "PreToolUse": [
@@ -109,73 +101,6 @@
             "type": "command",
             "command": "/opt/local/bin/cc-shim-hook",
             "args": []
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/pre-tool-use.mjs\""
-          }
-        ]
-      }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-start.mjs\""
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/post-tool-use.mjs\""
-          }
-        ]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/post-tool-use-failure.mjs\""
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/persistent-mode.mjs\""
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/code-simplifier.mjs\""
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/session-end.mjs\"",
-            "async": true
           }
         ]
       }
@@ -227,7 +152,8 @@
     "ui-ux-pro-max@ui-ux-pro-max-skill": true,
     "agent-browser@agent-browser": true,
     "1password@anthropic-plugin-directory": true,
-    "op-secrets@anthropic-plugin-directory": false
+    "op-secrets@anthropic-plugin-directory": false,
+    "understand-anything@understand-anything": true
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
@@ -298,8 +224,8 @@
     },
     "mcp-gemini-google-search": {
       "source": {
-        "source": "github",
-        "repo": "zchee/mcp-gemini-google-search"
+        "source": "directory",
+        "path": "/Users/zchee/src/github.com/zchee/mcp-gemini-google-search"
       }
     },
     "context7-marketplace": {
@@ -373,6 +299,12 @@
         "source": "github",
         "repo": "nextlevelbuilder/ui-ux-pro-max-skill"
       }
+    },
+    "understand-anything": {
+      "source": {
+        "source": "github",
+        "repo": "Egonex-AI/Understand-Anything"
+      }
     }
   },
   "outputStyle": "Proactive",
@@ -383,6 +315,12 @@
   "alwaysThinkingEnabled": true,
   "effortLevel": "high",
   "modelSettings": {
+    "claude-mythos-5-1": {
+      "effortLevel": "high"
+    },
+    "claude-mythos-5-2": {
+      "effortLevel": "high"
+    },
     "claude-fable-5": {
       "effortLevel": "high"
     },
@@ -430,9 +368,6 @@
     },
     "grok-4.7-fast": {
       "effortLevel": "xhigh"
-    },
-    "claude-mythos-5-2": {
-      "effortLevel": "high"
     }
   },
   "autoCompactWindow": 900000,
@@ -456,16 +391,24 @@
     },
     "decision-compaction@claude-code-mods": {
       "options": {
-        "provider": "typesafe",
+        "provider": "google",
         "model": "",
         "providerDecision": false,
-        "compactAtPercent": 70,
+        "compactAtPercent": 90,
         "cloudflareAccountId": "118381651cf9583bfd5de3b2c0452024"
       }
     },
     "claude-security@claude-plugins-official": {
       "options": {
         "live_view": true
+      }
+    },
+    "mcp-gemini-google-search@mcp-gemini-google-search": {
+      "options": {
+        "GEMINI_MODEL": "gemini-4-carbon",
+        "GOOGLE_GENAI_USE_VERTEXAI": "true",
+        "GEMINI_ENABLE_URL_CONTEXT": "true",
+        "GEMINI_ENABLE_CODE_EXECUTION": "true"
       }
     }
   },
@@ -503,7 +446,7 @@
   "agentPushNotifEnabled": true,
   "useAutoModeDuringPlan": true,
   "voiceEnabled": true,
-  "autoCompactThreshold": 0.7,
+  "autoCompactThreshold": 0.9,
   "autoCompactTiming": "before-prompt",
   "omc": {
     "deepInterview": {
@@ -557,7 +500,7 @@
       "safeMode": true
     },
     "thresholds": {
-      "contextWarning": 70,
+      "contextWarning": 90,
       "contextCompactSuggestion": 90,
       "contextCritical": 90,
       "ralphWarning": 7
