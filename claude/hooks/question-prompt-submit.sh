@@ -2,8 +2,8 @@
 
 # UserPromptSubmit hook: a prompt that starts with "Q:" or "q:" is a question, not a task.
 # Add a per-turn instruction that keeps the turn read-only, so the question is
-# answered instead of acted on. The same instruction is the body of the /q command
-# (commands/q.md); keep the two in step.
+# answered instead of acted on. The same instruction is the body of the /ask command
+# (commands/ask.md); keep the two in step.
 
 prompt=$(jq -r '.prompt // ""')
 
