@@ -2,8 +2,8 @@
   "taskTool": "builtin",
   "claudeMdEnabled": false,
   "taskToolConfig": {
-    "injectInstructions": false,
-    "useMcp": false
+    "injectInstructions": true,
+    "useMcp": true
   },
   "configuredAt": "2026-08-24T13:37:32Z",
   "notifications": {
