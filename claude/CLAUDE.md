@@ -100,6 +100,15 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
 
 ---
 
+## Reasoning & Execution Policy
+
+- **Scope of the two classes:** "Ambiguous or high-risk" work is work whose requirements are unclear, or that touches security, credentials, a cloud or production change, cost or other reported figures, or anything hard to reverse. Everything else is "routine".
+- **Verification by class:**
+  - Ambiguous or high-risk work: verify before claiming completion and keep iterating if verification fails; keep authoring and review as separate passes; never self-approve in the same active context, use `code-reviewer` or `verifier` for the approval pass; collect verifier evidence before concluding.
+  - Routine work: do one sanity check and commit to the decision; use no separate review or approval lane; proceed immediately to execution or the final response. Finish with zero pending tasks and passing tests.
+
+---
+
 ## Core Principles
 
 - Build high-quality, general-purpose solutions using standard tools. Use helper scripts/workarounds only when they improve correctness or efficiency.
@@ -614,7 +623,7 @@ from rich.pretty import pprint
 
 ---
 
-### Claude Code source of truth: `claude-code-reverse-new`
+## Claude Code source of truth: `claude-code-reverse-new`
 
 - **The newest unpacked Claude Code CLI (`cli.unpack.js`) lives at
   `/Users/zchee/src/github.com/zchee/claude-code-reverse-new`.** Read that tree whenever a task needs Claude
@@ -624,12 +633,3 @@ from rich.pretty import pprint
   snapshots; do not cite them as current. Check `package.json` `version` and `git log -1` in the tree and
   compare with `claude --version` before relying on a line number. This applies to
   every project.
-
----
-
-# Reasoning & Execution Policy
-
-- **Scope of the two classes:** "Ambiguous or high-risk" work is work whose requirements are unclear, or that touches security, credentials, a cloud or production change, cost or other reported figures, or anything hard to reverse. Everything else is "routine".
-- **Verification by class:**
-  - Ambiguous or high-risk work: verify before claiming completion and keep iterating if verification fails; keep authoring and review as separate passes; never self-approve in the same active context, use `code-reviewer` or `verifier` for the approval pass; collect verifier evidence before concluding.
-  - Routine work: do one sanity check and commit to the decision; use no separate review or approval lane; proceed immediately to execution or the final response. Finish with zero pending tasks and passing tests.
