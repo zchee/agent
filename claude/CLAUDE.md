@@ -214,7 +214,7 @@ judges them useful, without asking each time):
 |---|---|---|
 | `claude-gpt-6.1-terra[1m]` | simple tasks: code review, verification and execution (`gpt61-terra-{code-reviewer,executor,verifier}` agent types) | `~/.claude/agents/gpt61-terra-{code-reviewer,executor,verifier}.md` |
 | `claude-gpt-6.1-terra-fast[1m]` | simple tasks: code review, verification and execution (`gpt61-terra-fast-*` agent types) | `~/.claude/agents/gpt61-terra-fast-{code-reviewer,executor,verifier}.md` |
-| `claude-gpt-6.2-sol[1m]` | implementation and tests (`gpt62-sol-executor`) | `~/.claude/agents/gpt62-sol-executor.md` |
+| `claude-gpt-6.2-sol[1m]` | implementation and tests (`gpt62-sol-executor`); complex tasks: code review and verification (`gpt62-sol-code-reviewer`, `gpt62-sol-verifier`) | `~/.claude/agents/gpt62-sol-{code-reviewer,executor,verifier}.md` |
 | `claude-gpt-6.2-sol-fast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-fast-*` agent types) | `~/.claude/agents/gpt62-sol-fast-{code-reviewer,executor,verifier}.md` |
 | `claude-gpt-6.2-sol-ultrafast[1m]` | simple tasks: code review, verification and execution (`gpt62-sol-ultrafast-*` agent types) | `~/.claude/agents/gpt62-sol-ultrafast-{code-reviewer,executor,verifier}.md` |
 | `claude-gpt-6.2-astra[1m]` | complex tasks: code review, verification and execution (`gpt62-astra-{code-reviewer,executor,verifier}` agent types) | `~/.claude/agents/gpt62-astra-{code-reviewer,executor,verifier}.md` |
