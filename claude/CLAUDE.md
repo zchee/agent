@@ -140,13 +140,13 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
 - **Graceful degradation** when external services are unavailable.
 - Surface user-friendly messages.
 
----
-
-## Testing
-
-- Tests must reflect real usage and be designed to reveal flaws. Make them verbose for debugging.
-- No mock services.
-- If a test fails, verify the test structure before refactoring production code.
+<!-- --- -->
+<!---->
+<!-- ## Testing -->
+<!---->
+<!-- - Tests must reflect real usage and be designed to reveal flaws. Make them verbose for debugging. -->
+<!-- - No mock services. -->
+<!-- - If a test fails, verify the test structure before refactoring production code. -->
 
 ---
 
