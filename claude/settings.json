@@ -85,6 +85,10 @@
           {
             "type": "command",
             "command": "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/imectl-prompt-submit.sh"
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/question-prompt-submit.sh"
           }
         ]
       },
