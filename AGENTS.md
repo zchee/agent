@@ -21,8 +21,6 @@ touch. Verified commands in this repo include:
 
 - `uv run --script codex/scripts/history-compact.py --help` to inspect the
   current Codex utility CLI.
-- `uv run --with pytest --with orjson python -m pytest codex/tests/test_history_compact.py -q`
-  to run the tracked Python tests.
 - `rg --threads=8 "pattern" codex claude agent docs` for repository-wide
   discovery; this is the expected ripgrep form in this repo.
 
