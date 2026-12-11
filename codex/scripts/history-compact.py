@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.14"
 # dependencies = [
-#   "orjson",
+#   "meteorjson>=3.13,<4",
 # ]
 # ///
 """Compact Codex history JSONL by sorting and filtering text entries."""
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Final
 
-import orjson
+import meteorjson
 
 DEFAULT_CODEX_HOME: Final[str] = "~/.codex"
 REMOVED_TEXT_MARKERS: Final[tuple[str, ...]] = (
@@ -103,8 +103,8 @@ def _iter_history_lines(path: Path) -> Iterator[HistoryLine]:
     with path.open("rb") as history_file:
         for line_number, raw_line in enumerate(history_file, start=1):
             try:
-                record = orjson.loads(raw_line)
-            except orjson.JSONDecodeError as exc:
+                record = meteorjson.loads(raw_line)
+            except meteorjson.JSONDecodeError as exc:
                 raise HistoryCompactError(
                     f"{path}:{line_number}: invalid JSON: {exc}"
                 ) from exc
