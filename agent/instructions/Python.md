@@ -72,7 +72,7 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 
 - Use type hints for all function signatures (parameters and return values)
 - Never use `Any` type unless absolutely necessary
-- Run mypy and resolve all type errors
+- Run `ty` and resolve all type errors
 - Use `T | None` for nullable types (not `Optional[T]`)
 
 ## Error Handling
