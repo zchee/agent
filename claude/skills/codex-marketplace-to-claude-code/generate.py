@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.14"
 # dependencies = [
-#   "orjson",
+#   "meteorjson>=3.13,<4",
 #   "jsonschema",
 # ]
 # ///
@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-import orjson
+import meteorjson
 from jsonschema import Draft7Validator
 
 logger = logging.getLogger("codex-marketplace")
@@ -77,9 +77,9 @@ def read_json(path: Path) -> dict[str, Any]:
 
     Raises:
         FileNotFoundError: If the file does not exist.
-        orjson.JSONDecodeError: If the file is not valid JSON.
+        meteorjson.JSONDecodeError: If the file is not valid JSON.
     """
-    return orjson.loads(path.read_bytes())
+    return meteorjson.loads(path.read_bytes())
 
 
 def normalize_description(raw: str) -> str:
@@ -318,7 +318,7 @@ def load_schema(refresh: bool = False) -> dict[str, Any] | None:
         return None
     SCHEMA_CACHE.parent.mkdir(parents=True, exist_ok=True)
     SCHEMA_CACHE.write_bytes(body)
-    return orjson.loads(body)
+    return meteorjson.loads(body)
 
 
 def schema_errors(document: dict[str, Any], schema: dict[str, Any]) -> list[str]:
@@ -422,7 +422,7 @@ def main() -> None:
                 )
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(orjson.dumps(ordered, option=orjson.OPT_INDENT_2) + b"\n")
+    out.write_bytes(meteorjson.dumps(ordered, option=meteorjson.OPT_INDENT_2) + b"\n")
     print(f"wrote {out} ({len(ordered['plugins'])} plugins)")
 
 

@@ -19,7 +19,7 @@ marketplace, and `generate.py` beside this file performs the join.
 ~/.claude/skills/codex-marketplace-to-claude-code/generate.py --repo <repo>
 ```
 
-It is a `uv run --script` file: the shebang resolves `orjson` and `jsonschema`
+It is a `uv run --script` file: the shebang resolves `meteorjson` and `jsonschema`
 itself, so run it directly rather than through `python3`.
 
 `--official <path>` points at a clone of
