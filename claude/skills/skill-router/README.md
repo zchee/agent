@@ -16,9 +16,10 @@ several plausible ones, and none when nothing fits.
   are decided by one Python script, not by a prompt.
 - **Fails open.** A Jev error, a timeout or a missing API key yields a
   `fallback` result and the normal skill selection runs.
-- **Three providers.** Jev is called at TypeSafe or through OpenRouter, and
-  Google's `gemini-decision-1` through the Gemini Decisions API, with the same
-  questions and the same decision.
+- **Four providers.** Jev is called at TypeSafe or through OpenRouter, and
+  Google's `gemini-decision-1` through the Gemini Decisions API or
+  `gemini-decision-exp2` through the Decisions API preview on Vertex AI, with
+  the same questions and the same decision.
 - **No dependencies.** Python 3.9+ standard library only.
 
 ## Contents
@@ -49,7 +50,9 @@ Routing takes two requests to a System One endpoint:
 `POST https://openrouter.ai/api/v1/systemone` when
 [OpenRouter is the provider](#providers), or
 `POST https://generativelanguage.googleapis.com/v1beta/decisions` when Gemini
-is. The design follows TypeSafe's
+is, or
+`POST https://aiplatform.googleapis.com/v1beta1/projects/<project>/locations/global/decisions`
+when Vertex AI is. The design follows TypeSafe's
 [Skill suggestion cookbook](https://docs.typesafe.ai/cookbooks/skill_suggestion.md).
 The state sent with both requests is `{"request": "<the user's words>"}`.
 
@@ -93,7 +96,10 @@ group go to the verify request, which picks the final winner.
 
 - Python 3.9 or newer (`python3` on `PATH`)
 - A TypeSafe API key in the environment as `TYPESAFE_API_KEY`, an OpenRouter
-  API key as `OPENROUTER_API_KEY`, or a Gemini API key as `GEMINI_API_KEY` or `GOOGLE_API_KEY`
+  API key as `OPENROUTER_API_KEY`, or a Gemini API key as `GEMINI_API_KEY` or `GOOGLE_API_KEY`;
+  for Vertex AI, a Google Cloud project allowlisted for the Decisions API
+  preview and `gcloud` logged in to an account with `aiplatform.endpoints.predict`
+  on it
 - Claude Code, for the skill itself and for automatic mode
 
 ## Installation
@@ -196,11 +202,20 @@ Language API. It asks the same `choice` and `noul` questions and returns the
 same answers, in a different envelope, which the script translates in both
 directions (see `references/design.md`).
 
+Google Cloud serves the same Decisions API on Vertex AI as an allowlisted
+preview, with the same request and response schema and two models of its own:
+`gemini-decision-exp2` (Gemini Decision 2, the default here) and
+`gemini-decision-exp` (Gemini Decision 1). It is reached through the `global`
+location of one project, with a Google Cloud OAuth access token instead of an
+API key. The Generative Language API does not serve either model: its list held
+only `gemini-decision-1` on 2026-12-12.
+
 | Provider | API key | Endpoint | Billed by |
 |---|---|---|---|
 | `typesafe` | `TYPESAFE_API_KEY` | `https://api.typesafe.ai/v1/systemone` | TypeSafe |
 | `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1/systemone` | OpenRouter |
 | `gemini` | `GEMINI_API_KEY`, else `GOOGLE_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/decisions` | the key's Google Cloud project |
+| `vertex` | `SKILL_ROUTER_VERTEX_ACCESS_TOKEN`, else the output of `gcloud auth print-access-token` | `https://aiplatform.googleapis.com/v1beta1/projects/<project>/locations/global/decisions` | not billed during the preview |
 
 The provider is chosen in this order:
 
@@ -211,15 +226,36 @@ The provider is chosen in this order:
 4. `typesafe`, when neither key is set (the route then falls back with
    `TYPESAFE_API_KEY is not set`).
 
-`gemini` is used only when it is named in step 1 or 2. `GEMINI_API_KEY` and
-`GOOGLE_API_KEY` are often set for other Google tools, and their presence alone
-must not send your prompts and skill directory to Google.
+`gemini` and `vertex` are used only when they are named in step 1 or 2.
+`GEMINI_API_KEY`, `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT` are often set for
+other Google tools, and their presence alone must not send your prompts and
+skill directory to Google.
 
 The key is read from `GEMINI_API_KEY`, and from `GOOGLE_API_KEY` when that is
 unset or empty. Google's SDKs prefer `GOOGLE_API_KEY` when both are set; this
 script does the opposite, because `GOOGLE_API_KEY` is often a key for other
 Google APIs that the Gemini API rejects with `API_KEY_INVALID`. `auto status`
 names the variable the key was read from.
+
+For `vertex`, the project in the endpoint is read from
+`SKILL_ROUTER_VERTEX_PROJECT`, else `GOOGLE_CLOUD_PROJECT`; gcloud's own default
+project is not consulted, because asking gcloud for it would cost another
+subprocess on every route. A value that is not a project ID or a project number
+is refused before anything is sent. The token comes from
+`SKILL_ROUTER_VERTEX_ACCESS_TOKEN` when it is set, else from running
+`gcloud auth print-access-token` once per route (the account gcloud is logged
+in as, as in Google's guide for the preview). The token is used for that
+route's requests and dropped; it is never written to the state directory, the
+log or the output. A token in the variable expires after about an hour, so the
+variable suits a one-off run, not automatic mode. When neither the variable nor
+`gcloud` is available (the hook's `PATH` is not always your shell's), the route
+falls back with the reason. A key or token holding whitespace or a control
+character is refused before it is sent, for every provider.
+`SKILL_ROUTER_ENDPOINT` is refused for `vertex` unless it is a loopback address
+or an `https` host under `googleapis.com`: the token is the account's
+`cloud-platform` credential, and a variable left pointing at a mock or another
+vendor must not receive it. `auto status` prints the project and where the token
+would come from, without fetching one.
 
 Route one request through OpenRouter:
 
@@ -233,34 +269,51 @@ Route one request through Gemini:
 python3 ~/.claude/skill-router/skill_router.py --provider gemini route "Review PR #482 for correctness bugs before I merge it." --explain
 ```
 
+Route one request through Vertex AI (replace the project ID with your
+allowlisted project):
+
+```bash
+SKILL_ROUTER_VERTEX_PROJECT=my-allowlisted-project python3 ~/.claude/skill-router/skill_router.py --provider vertex route "Review PR #482 for correctness bugs before I merge it." --explain
+```
+
 Only the chosen provider's key is sent, and only to that provider's endpoint.
 The exception is `SKILL_ROUTER_ENDPOINT`: when it is set, the chosen provider's
-key goes to that address instead.
+key goes to that address instead (for `vertex`, only a loopback address or an
+`https` `googleapis.com` host is accepted).
 
 A provider name the script does not know is handled in two ways. In
 `SKILL_ROUTER_PROVIDER`, or in a registered hook command, it is a fallback with
-the reason `unknown provider '<name>', expected typesafe, openrouter or gemini`, so a
+the reason `unknown provider '<name>', expected typesafe, openrouter, gemini or vertex`, so a
 typo cannot block a prompt. Given as `--provider` to any other command it is a
 usage error and the command exits with status 2.
 
 Differences that are visible to you:
 
 - **Model names.** The two Jev providers spell a pinned version differently,
-  OpenRouter serves more models, and Gemini serves `gemini-decision-1`, not Jev.
-  See [Models](#models).
+  OpenRouter serves more models, Gemini serves `gemini-decision-1` and Vertex
+  AI serves `gemini-decision-exp2` and `gemini-decision-exp`, not Jev. A model
+  name sent to the wrong one of the two Google APIs is an `http 4xx` fallback on
+  every route. See [Models](#models).
 - **Latency.** OpenRouter is one more hop. On 2026-12-06 the same request
   from the same machine took 417 to 455 ms at TypeSafe (five routes) and 742 to
   1,017 ms through OpenRouter (six routes), both inside the default 2000 ms
   deadline. Through Gemini a full route took 828 ms median and 951 ms at most
-  (ten validation routes, 2026-12-11).
-- **Model name in the answer.** Gemini's response names no model, so
-  `route --explain` prints only the name that was asked for.
+  (ten validation routes, 2026-12-11). A Vertex route has not been measured; it
+  adds the token fetch, which took 370 to 379 ms for `gcloud auth
+  print-access-token` on 2026-12-12 (macOS, two runs) and counts against the
+  same deadline.
+- **Model name in the answer.** The Decisions API's response names no model, on
+  Gemini and on Vertex AI, so `route --explain` prints only the name that was
+  asked for.
 - **Cost.** OpenRouter returns the price of each call in `usage.cost`. The
   router adds the two requests up and shows the sum in `route --explain`, in
-  the `validate` summary, in `--json` and in the log. TypeSafe and Gemini
-  report tokens only.
+  the `validate` summary, in `--json` and in the log. TypeSafe, Gemini and
+  Vertex AI report tokens only.
 - **Errors.** When a provider answers with an error (for Gemini, also a
-  request blocked by its safety filter, HTTP 400), its own message follows
+  request blocked by its safety filter, HTTP 400; for Vertex AI, `404` when the
+  project or the model ID is not activated for the preview, `403` without
+  `aiplatform.endpoints.predict`, `429` over the per-model quota, `401` when the
+  token in `SKILL_ROUTER_VERTEX_ACCESS_TOKEN` has expired), its own message follows
   the reason, for example
   `jev unavailable (http 400): Model typesafe/jev-1.14.0 does not exist`. The
   message is printed, and returned by `--json` as `detail`. It is not written
@@ -270,7 +323,9 @@ Differences that are visible to you:
 
 TypeSafe and OpenRouter default to the alias `jev-latest`, which moves with
 releases. Gemini defaults to `gemini-decision-1`, the only decision model its
-list held on 2026-12-11.
+list held on 2026-12-11. Vertex AI defaults to `gemini-decision-exp2`; set
+`SKILL_ROUTER_VERTEX_MODEL=gemini-decision-exp` to compare it with Gemini
+Decision 1 on the same project.
 List the names a provider accepts:
 
 ```bash
@@ -310,6 +365,19 @@ provider: gemini; selected model: gemini-decision-1
 gemini-decision-1  Gemini Decision 1; gemini-decision-1
 ```
 
+Vertex AI documents no model list for the preview, so `--provider vertex models`
+prints the two IDs from Google's guide without a request, and needs neither a
+project nor a token:
+
+```
+provider: vertex; selected model: gemini-decision-exp2
+gemini-decision-exp   Gemini Decision 1 (preview)
+gemini-decision-exp2  Gemini Decision 2 (preview)
+```
+
+Whether your project is activated for a model ID shows only on a route: a
+`404` with "publisher model not found" means it is not.
+
 TypeSafe's list held only the two aliases for the account it was run with. The
 versioned names on [TypeSafe's model page](https://docs.typesafe.ai/models.md),
 `jev-1.14.0` and `jev-1.13.0`, are accepted although the list omits them.
@@ -318,10 +386,12 @@ The model is chosen in this order:
 
 1. `--model NAME` on the command line;
 2. the provider's own variable, `SKILL_ROUTER_TYPESAFE_MODEL`,
-   `SKILL_ROUTER_OPENROUTER_MODEL` or `SKILL_ROUTER_GEMINI_MODEL`;
+   `SKILL_ROUTER_OPENROUTER_MODEL`, `SKILL_ROUTER_GEMINI_MODEL` or
+   `SKILL_ROUTER_VERTEX_MODEL`;
 3. `SKILL_ROUTER_MODEL`, which applies to the two Jev providers only: it names
-   a Jev version, which Gemini would reject on every route;
-4. the provider's default, `jev-latest` or `gemini-decision-1`.
+   a Jev version, which Gemini and Vertex AI would reject on every route;
+4. the provider's default, `jev-latest`, `gemini-decision-1` or
+   `gemini-decision-exp2`.
 
 The name is sent as written, without surrounding whitespace. An empty variable
 counts as not set; an empty `--model` is a usage error, except in a hook
@@ -363,7 +433,14 @@ What to know before choosing:
   probabilities are calibrated differently, so run `validate` with it before
   relying on it. TypeSafe accepts Jev models only. `gemini-decision-1` passed 9
   of 10 validation cases with no wrong load (see
-  [Measured behaviour](#measured-behaviour)).
+  [Measured behaviour](#measured-behaviour)). `gemini-decision-exp2` has not
+  been validated: Google's guide says its probabilities differ from Gemini
+  Decision 1's for every question type and that thresholds do not carry over
+  between the two, and the model behind the ID can change during the preview.
+  Run `validate` with it on your own directory before relying on it:
+  `SKILL_ROUTER_VERTEX_PROJECT=my-allowlisted-project python3 ~/.claude/skill-router/skill_router.py --provider vertex validate`.
+  The router reads no `confidence` field, so the new way `gemini-decision-exp2`
+  computes `confidence` on `score` questions does not affect it directly.
 - **Another vendor's model sends your data to that vendor.** See
   [Privacy and cost](#privacy-and-cost).
 
@@ -391,7 +468,7 @@ Global options, placed before the command:
 |---|---|
 | `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR`, else the current directory. |
 | `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 2000. |
-| `--provider NAME` | `typesafe`, `openrouter` or `gemini`. Default: see [Providers](#providers). |
+| `--provider NAME` | `typesafe`, `openrouter`, `gemini` or `vertex`. Default: see [Providers](#providers). |
 | `--model NAME` | Model to ask. Default: see [Models](#models). |
 
 Every command exits 0 for a routing outcome, including a fallback, so callers
@@ -540,13 +617,16 @@ missing script.
 | `OPENROUTER_API_KEY` | (the chosen provider's key is required) | Bearer token for OpenRouter. Read at call time; never printed or logged. |
 | `GEMINI_API_KEY` | (the chosen provider's key is required) | API key for the Gemini Decisions API, sent as `x-goog-api-key`. Read at call time; never printed or logged. Its presence alone does not select Gemini. |
 | `GOOGLE_API_KEY` | (the chosen provider's key is required) | Read for Gemini when `GEMINI_API_KEY` is unset or empty. Same handling as `GEMINI_API_KEY`. |
-| `SKILL_ROUTER_PROVIDER` | the first of `typesafe` and `openrouter` whose key is set | `typesafe`, `openrouter` or `gemini`. See [Providers](#providers). |
+| `SKILL_ROUTER_VERTEX_ACCESS_TOKEN` | the output of `gcloud auth print-access-token` | Google Cloud OAuth access token for Vertex AI, sent as `Authorization: Bearer`. Read at call time; never printed or logged. It expires after about an hour. |
+| `SKILL_ROUTER_VERTEX_PROJECT` | `GOOGLE_CLOUD_PROJECT` | Project ID or number allowlisted for the Decisions API preview, put in the Vertex AI endpoint. Neither variable selects Vertex AI. |
+| `SKILL_ROUTER_PROVIDER` | the first of `typesafe` and `openrouter` whose key is set | `typesafe`, `openrouter`, `gemini` or `vertex`. See [Providers](#providers). |
 | `SKILL_ROUTER_TIMEOUT_MS` | `2000` | Deadline for a whole route, both requests included. Past it the result is a fallback. |
 | `SKILL_ROUTER_TYPESAFE_MODEL` | — | Model to ask at TypeSafe, for example `jev-1.14.0`. See [Models](#models). |
 | `SKILL_ROUTER_OPENROUTER_MODEL` | — | Model to ask at OpenRouter, for example `jev-1.14`. |
 | `SKILL_ROUTER_GEMINI_MODEL` | `gemini-decision-1` | Model to ask at Gemini. |
-| `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set; Gemini ignores it. The default alias moves with releases; pin a version if you depend on exact scores. |
-| `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | Endpoint that replaces the chosen provider's own, in that provider's format. Used by the tests to point at a local server. |
+| `SKILL_ROUTER_VERTEX_MODEL` | `gemini-decision-exp2` | Model to ask at Vertex AI: `gemini-decision-exp2` or `gemini-decision-exp`. |
+| `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set; Gemini and Vertex AI ignore it. The default alias moves with releases; pin a version if you depend on exact scores. |
+| `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | Endpoint that replaces the chosen provider's own, in that provider's format, whole (for Vertex AI, the project is then not read). Used by the tests to point at a local server. |
 | `SKILL_ROUTER_HOME` | see [State directory](#state-directory) | Where state is kept. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's configuration directory. |
 | `CLAUDE_PROJECT_DIR` | current directory | The workspace. Claude Code sets it for hooks. |
@@ -631,8 +711,8 @@ changes are safe. Do not fit the thresholds to a handful of validation cases.
 
 ## Privacy and cost
 
-Each route sends to the provider, `api.typesafe.ai`, `openrouter.ai` or
-`generativelanguage.googleapis.com`:
+Each route sends to the provider, `api.typesafe.ai`, `openrouter.ai`,
+`generativelanguage.googleapis.com` or `aiplatform.googleapis.com`:
 
 - the request text, up to 4,000 characters;
 - every indexed skill's name and one-line description;
@@ -655,6 +735,16 @@ billed to the Google Cloud project that owns the key. Google's
 of charge on the free tier, and states that free-tier content is used to improve
 Google's products and paid-tier content is not. Know which tier the key's
 project is on before turning automatic mode on with it.
+
+With `vertex`, Google receives the request and the directory through your
+project. Inference is not billed during the preview. The preview's terms say
+not to send proprietary, sensitive or other confidential data, and to use the
+models for testing and evaluation only, not for production traffic. Automatic
+mode sends every prompt you type, so turning it on with `vertex` sends all of
+them under those terms; prefer `route` and `validate` runs on requests you
+choose. Each model ID has its own quota (300 queries per minute per project for
+`gemini-decision-exp2` when the guide was written), and a route uses up to one
+query per ranking group plus one.
 
 Jev 1.14 is priced per input token ($0.042 per million at the time of writing;
 output is free). With about 150 skills a route is about 9,000 tokens, which is
@@ -715,7 +805,9 @@ not a benchmark.
   API limits.
 - **No retries.** A failed request is a fallback, by design.
 - **Jev and Gemini were measured.** The thresholds were set for Jev; Gemini was
-  checked with the ten validation cases only. Other vendors' models on
+  checked with the ten validation cases only. Vertex AI (`gemini-decision-exp2`)
+  was checked against a local server only: no route has reached Vertex AI from
+  this script yet. Other vendors' models on
   OpenRouter were checked for format compatibility only.
 - **OpenRouter was checked with one library.** A directory that fits one ranking
   request (about 9k tokens) works. The split into parallel groups and the

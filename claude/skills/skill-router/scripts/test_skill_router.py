@@ -57,6 +57,10 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "SKILL_ROUTER_TYPESAFE_MODEL",
         "SKILL_ROUTER_OPENROUTER_MODEL",
         "SKILL_ROUTER_GEMINI_MODEL",
+        "SKILL_ROUTER_VERTEX_MODEL",
+        "SKILL_ROUTER_VERTEX_ACCESS_TOKEN",
+        "SKILL_ROUTER_VERTEX_PROJECT",
+        "GOOGLE_CLOUD_PROJECT",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
@@ -1036,6 +1040,476 @@ def test_hook_names_the_gemini_model_that_decided(
     assert "(gemini-decision-1 confidence 83%)" in context and "Jev" not in context
 
 
+@pytest.fixture
+def gcloud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], Path]:
+    """Put a fake `gcloud` first and alone on PATH; return a writer for its body.
+
+    The body is a shell script. Every run appends its arguments to the returned
+    file, so a test can count how often a token was fetched. The real gcloud is
+    never reachable, so no test can fetch a real token.
+    """
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "gcloud-calls"
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    def write(body: str) -> Path:
+        script = bin_dir / "gcloud"
+        script.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n{body}\n')
+        script.chmod(0o755)
+        return calls
+
+    return write
+
+
+def test_route_through_vertex_fetches_one_gcloud_token_per_route(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+) -> None:
+    calls = gcloud("echo ya29.fake-vertex-token")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_PROJECT", "my-project-1")
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", "jev-1.14.0")
+    monkeypatch.setenv("SKILL_ROUTER_GEMINI_MODEL", "gemini-decision-1")
+    index = js.build_index(library)
+    index["groups"] = [["go-tests"], ["commit", "review:pr"]]
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+    request = "Review PR #482 before I merge it."
+
+    result = js.route(request, index, 2000, selection=js.Selection("vertex"))
+    js.log_decision("manual", request, result)
+
+    assert (result["decision"], result["skill"], result["provider"]) == (
+        "load",
+        "review:pr",
+        "vertex",
+    )
+    assert len(jev["requests"]) == 3
+    assert calls.read_text().splitlines() == ["auth print-access-token"], (
+        "the parallel ranking requests share one token"
+    )
+    assert [header(h, "Authorization") for h in jev["headers"]] == [
+        "Bearer ya29.fake-vertex-token"
+    ] * 3
+    assert not any(header(h, "x-goog-api-key") for h in jev["headers"])
+    assert {r["model"] for r in jev["requests"]} == {"gemini-decision-exp2"}, (
+        "neither a Jev version nor the Gemini API's model name may reach Vertex"
+    )
+    assert result["requested_model"] == "gemini-decision-exp2"
+    log = (js.home_dir() / "route.jsonl").read_text()
+    assert "ya29" not in log
+
+
+def test_route_through_vertex_prefers_a_token_in_the_environment(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+) -> None:
+    calls = gcloud("echo from-gcloud")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_ACCESS_TOKEN", "from-env")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_MODEL", "gemini-decision-exp")
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "load" and not calls.exists()
+    assert {header(h, "Authorization") for h in jev["headers"]} == {"Bearer from-env"}
+    assert {r["model"] for r in jev["requests"]} == {"gemini-decision-exp"}
+
+
+@pytest.mark.parametrize(
+    ("body", "reason", "detail"),
+    [
+        (
+            (
+                "echo 'ERROR: (gcloud.auth.print-access-token) Reauthentication "
+                "required.' >&2\necho 'Please run gcloud auth login.' >&2\nexit 1"
+            ),
+            "gcloud auth print-access-token failed (exit 1)",
+            "ERROR: (gcloud.auth.print-access-token) Reauthentication required.",
+        ),
+        (
+            "printf 'part-one\\npart-two\\n'",
+            "gcloud auth print-access-token printed no usable token",
+            None,
+        ),
+        ("true", "gcloud auth print-access-token printed no usable token", None),
+    ],
+)
+def test_route_through_vertex_falls_back_when_gcloud_gives_no_token(
+    library: Path,
+    jev: dict,
+    gcloud: Callable[[str], Path],
+    body: str,
+    reason: str,
+    detail: str | None,
+) -> None:
+    gcloud(body)
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == f"jev unavailable ({reason})"
+    assert result.get("detail") == detail
+
+
+def test_route_through_vertex_falls_back_without_gcloud(
+    library: Path, jev: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == (
+        "jev unavailable (SKILL_ROUTER_VERTEX_ACCESS_TOKEN is not set and gcloud "
+        "is not on PATH)"
+    )
+
+
+def test_route_through_vertex_stops_a_slow_gcloud_at_the_deadline(
+    library: Path, jev: dict, gcloud: Callable[[str], Path]
+) -> None:
+    gcloud("/bin/sleep 5\necho too-late")
+    started = time.monotonic()
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        400,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == "jev unavailable (timeout)"
+    assert time.monotonic() - started < 1.5
+
+
+def test_route_through_vertex_needs_a_project_before_it_fetches_a_token(
+    library: Path, monkeypatch: pytest.MonkeyPatch, gcloud: Callable[[str], Path]
+) -> None:
+    calls = gcloud("echo token")
+    monkeypatch.delenv("SKILL_ROUTER_ENDPOINT", raising=False)
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and not calls.exists()
+    assert result["reason"] == (
+        "jev unavailable (SKILL_ROUTER_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT is "
+        "not set)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("projects", "expected"),
+    [
+        (
+            {"GOOGLE_CLOUD_PROJECT": "shared-project"},
+            "/v1beta1/projects/shared-project/locations/global/decisions",
+        ),
+        (
+            {
+                "SKILL_ROUTER_VERTEX_PROJECT": "123456789012",
+                "GOOGLE_CLOUD_PROJECT": "x",
+            },
+            "/v1beta1/projects/123456789012/locations/global/decisions",
+        ),
+        ({"SKILL_ROUTER_VERTEX_PROJECT": "../../v1/evil"}, None),
+        ({"SKILL_ROUTER_VERTEX_PROJECT": "My-Project"}, None),
+        ({"SKILL_ROUTER_VERTEX_PROJECT": "proj?x=1"}, None),
+    ],
+)
+def test_vertex_endpoint_names_only_a_well_formed_project(
+    env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    projects: dict[str, str],
+    expected: str | None,
+) -> None:
+    for name, value in projects.items():
+        monkeypatch.setenv(name, value)
+    vertex = js.PROVIDERS["vertex"]
+
+    if expected is None:
+        with pytest.raises(js.JevError, match="not a Google Cloud project"):
+            vertex.url()
+    else:
+        url = vertex.url()
+        assert (url.scheme, url.netloc, url.path, url.query) == (
+            "https",
+            "aiplatform.googleapis.com",
+            expected,
+            "",
+        )
+
+
+def test_vertex_is_used_only_when_named(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_ACCESS_TOKEN", "token")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "shared-project")
+
+    assert js.resolve_provider().name == "typesafe"
+    assert js.resolve_provider(" Vertex ").name == "vertex"
+
+
+def test_models_lists_the_vertex_preview_models_without_a_request(
+    env: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    gcloud: Callable[[str], Path],
+) -> None:
+    calls = gcloud("echo token")
+
+    js.main(["--provider", "vertex", "models"])
+
+    assert capsys.readouterr().out.splitlines() == [
+        "provider: vertex; selected model: gemini-decision-exp2",
+        "gemini-decision-exp   Gemini Decision 1 (preview)",
+        "gemini-decision-exp2  Gemini Decision 2 (preview)",
+    ]
+    assert jev["gets"] == [] and not calls.exists()
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        (
+            {},
+            (
+                "project: MISSING (SKILL_ROUTER_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT)\n"
+                "api key: from `gcloud auth print-access-token` "
+                "(SKILL_ROUTER_VERTEX_ACCESS_TOKEN not set; gcloud found)"
+            ),
+        ),
+        (
+            {
+                "GOOGLE_CLOUD_PROJECT": "shared-project",
+                "SKILL_ROUTER_VERTEX_ACCESS_TOKEN": "token",
+            },
+            (
+                "project: shared-project (GOOGLE_CLOUD_PROJECT)\n"
+                "api key: present (SKILL_ROUTER_VERTEX_ACCESS_TOKEN)"
+            ),
+        ),
+    ],
+)
+def test_auto_status_shows_the_vertex_project_and_token_source(
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gcloud: Callable[[str], Path],
+    settings: dict[str, str],
+    expected: str,
+) -> None:
+    calls = gcloud("echo token")
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+
+    js.main(["--project", str(library), "--provider", "vertex", "auto", "status"])
+
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith(f"provider: vertex\nmodel: gemini-decision-exp2\n{expected}")
+    )
+    assert not calls.exists(), "status must not fetch a token"
+
+
+def gone(pattern: str) -> bool:
+    """Say whether no process whose command line matches `pattern` is left."""
+    time.sleep(0.2)
+    found = subprocess.run(
+        ["/usr/bin/pgrep", "-f", pattern], capture_output=True, check=False
+    )
+    return found.returncode == 1
+
+
+def test_route_through_vertex_does_not_wait_for_a_helper_gcloud_leaves_behind(
+    library: Path, jev: dict, gcloud: Callable[[str], Path]
+) -> None:
+    gcloud("( /bin/sleep 7.31 ) &\necho ya29.tok")
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+    started = time.monotonic()
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "load"
+    assert time.monotonic() - started < 1.5
+    assert {header(h, "Authorization") for h in jev["headers"]} == {"Bearer ya29.tok"}
+    assert gone("sleep 7.31"), "the helper must not outlive the route"
+
+
+def test_route_through_vertex_kills_a_slow_gcloud_with_its_children(
+    library: Path, jev: dict, gcloud: Callable[[str], Path]
+) -> None:
+    gcloud("/bin/sleep 7.32\necho too-late")
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        400,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["reason"] == "jev unavailable (timeout)"
+    assert gone("sleep 7.32")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://openrouter.ai/api/v1/systemone",
+        "http://aiplatform.googleapis.com/v1beta1/x",
+        "https://googleapis.com.example.net/v1beta1/x",
+    ],
+)
+def test_vertex_sends_its_token_to_no_endpoint_but_google_or_loopback(
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+    endpoint: str,
+) -> None:
+    calls = gcloud("echo token")
+    monkeypatch.setenv("SKILL_ROUTER_ENDPOINT", endpoint)
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and not calls.exists()
+    assert result["reason"] == (
+        "jev unavailable (SKILL_ROUTER_ENDPOINT must be a loopback address or an "
+        "https googleapis.com host for vertex)"
+    )
+
+
+def test_vertex_accepts_a_googleapis_endpoint_override(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/decisions"
+    monkeypatch.setenv("SKILL_ROUTER_ENDPOINT", endpoint)
+
+    assert js.PROVIDERS["vertex"].url().geturl() == endpoint
+
+
+@pytest.mark.parametrize(
+    ("provider", "env_name"),
+    [
+        ("vertex", "SKILL_ROUTER_VERTEX_ACCESS_TOKEN"),
+        ("typesafe", "TYPESAFE_API_KEY"),
+    ],
+)
+@pytest.mark.parametrize("value", ["tok\n X-Evil: 1", "tok\r\n\tX-Evil: 1", "a\nb"])
+def test_route_refuses_a_credential_that_would_break_its_header(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    env_name: str,
+    value: str,
+) -> None:
+    monkeypatch.setenv(env_name, value)
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection(provider),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == (
+        f"jev unavailable ({env_name} holds whitespace or a control character)"
+    )
+
+
+def test_vertex_ignores_a_gcloud_found_through_a_relative_path_entry(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+    tmp_path: Path,
+) -> None:
+    calls = gcloud("echo token")
+    monkeypatch.chdir(tmp_path / "fake-bin")
+    monkeypatch.setenv("PATH", ".")
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["decision"] == "fallback" and not calls.exists()
+    assert result["reason"].endswith("gcloud is not on PATH)")
+
+
+def test_auto_status_marks_a_project_that_cannot_be_sent(
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gcloud: Callable[[str], Path],
+) -> None:
+    gcloud("echo token")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "My-Project")
+
+    js.main(["--project", str(library), "--provider", "vertex", "auto", "status"])
+
+    assert (
+        "project: My-Project (GOOGLE_CLOUD_PROJECT; NOT a project ID or number)"
+        in capsys.readouterr().out
+    )
+
+
+def test_hook_names_the_vertex_model_that_decided(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+) -> None:
+    gcloud("echo token")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.83}))
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    output = json.loads(js.run_hook(json.dumps(event), 2000, js.Selection("vertex")))
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "(gemini-decision-exp2 confidence 83%)" in context and "Jev" not in context
+
+
 def test_choice_question_needs_two_options() -> None:
     assert js.choice_question("Which?", {"a": None}) == {}
     assert js.choice_probabilities({}, ["a"]) == {"a": 1.0}
@@ -1090,7 +1564,7 @@ def test_route_falls_back_on_an_unknown_provider(
     assert not any(js.auto_enabled(p) for p in js.settings_files(library).values())
     assert result["reason"] == (
         "jev unavailable (unknown provider 'openruter', expected typesafe, "
-        "openrouter or gemini)"
+        "openrouter, gemini or vertex)"
     )
     assert js.judge({"accept": ["review:pr"]}, result) == "fail (error)"
     assert hook_output == ""
@@ -1329,8 +1803,8 @@ def test_auto_status_reports_an_unknown_provider(
         .out.rstrip()
         .endswith(
             "automatic routing: OFF\n"
-            "provider: unknown provider 'openruter', expected typesafe, openrouter "
-            "or gemini"
+            "provider: unknown provider 'openruter', expected typesafe, openrouter, "
+            "gemini or vertex"
         )
     )
 

@@ -7,9 +7,10 @@ directory and scores the top candidates. Every decision (threshold, fallback, wh
 gets loaded) is made in this file. Routing sends POST /v1/systemone to TypeSafe or
 to OpenRouter (which serves the same wire format), or, when named, POST
 /v1beta/decisions to Google's Decisions API (gemini-decision-1), which asks the
-same question types in its own envelope; the `models` command sends one GET for
-the provider's model list. Nothing a model returns is executed: a Choice can only
-name an option that was sent.
+same question types in its own envelope, or to the same Decisions API on Vertex AI
+(gemini-decision-exp2, a Google Cloud preview) with an OAuth access token; the
+`models` command sends one GET for the provider's model list. Nothing a model
+returns is executed: a Choice can only name an option that was sent.
 
 Standard library only, so the UserPromptSubmit hook starts in tens of milliseconds
 and runs under any python3 (3.9+).
@@ -26,7 +27,9 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -53,6 +56,11 @@ SHORTLIST_PER_GROUP = 2
 DEFAULT_TIMEOUT_MS = 2000
 DEFAULT_MODEL = "jev-latest"
 GEMINI_DEFAULT_MODEL = "gemini-decision-1"
+VERTEX_DEFAULT_MODEL = "gemini-decision-exp2"
+# A Google Cloud project ID (6-30 characters) or project number, as it may appear
+# in a request path; anything else would let a variable rewrite the URL.
+PROJECT_SHAPE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20}")
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 MODEL_CHARS = 200
 MODELS_TIMEOUT_MS = 10_000
 ERROR_CHARS = 120
@@ -228,6 +236,12 @@ class Provider:
     is never sent to one that does not. `by_name` keeps a provider out of the
     key-based default: its key is often set for other tools, and the request and
     the skill directory must not go to a new vendor unless it was named.
+
+    Vertex AI needs three things the API-key providers do not: a project in the
+    endpoint path (`{project}`, read from `project_envs`), a short-lived OAuth
+    token in place of a key (`token_command` prints one when no key variable is
+    set), and a model list that is not fetched (`static_models`, because no list
+    endpoint is documented for the preview).
     """
 
     name: str
@@ -240,6 +254,14 @@ class Provider:
     by_name: bool = False
     # Variables read, in order, when `key_env` is not set.
     fallback_key_envs: tuple[str, ...] = ()
+    # "Authorization" sends `Bearer <key>`; any other name carries the bare key.
+    key_header: str = "Authorization"
+    # Run, without a shell, when no key variable is set; prints the credential.
+    token_command: tuple[str, ...] = ()
+    # Variables read, in order, for the `{project}` in `endpoint`.
+    project_envs: tuple[str, ...] = ()
+    # (name, note) pairs `models` prints instead of asking the provider.
+    static_models: tuple[tuple[str, str], ...] = ()
 
     @property
     def key_envs(self) -> tuple[str, ...]:
@@ -258,6 +280,57 @@ class Provider:
         """Name the variables that can hold the key, for messages."""
         return " or ".join(self.key_envs)
 
+    def credential(self, deadline: float) -> str:
+        """Return the key or token to send, running `token_command` if needed.
+
+        The command's output is never stored: one route fetches one token and
+        drops it, so nothing secret is left in the state directory.
+        """
+        found = self.api_key()
+        if found is not None:
+            if not header_safe(found[0]):
+                raise JevError(f"{found[1]} holds whitespace or a control character")
+            return found[0]
+        if not self.token_command:
+            raise JevError(f"{self.key_names()} is not set")
+        return run_token_command(self.token_command, deadline, self.key_names())
+
+    def project(self) -> tuple[str, str] | None:
+        """Return the project the endpoint names and the variable it came from."""
+        for env in self.project_envs:
+            value = (os.environ.get(env) or "").strip()
+            if value:
+                return value, env
+        return None
+
+    def url(self) -> SplitResult:
+        """Return the endpoint, which SKILL_ROUTER_ENDPOINT replaces whole."""
+        override = os.environ.get("SKILL_ROUTER_ENDPOINT")
+        if override:
+            url = urlsplit(override)
+            # A fetched token is the account's cloud-platform credential, not a
+            # key for one service: it may go to a local test server or to a
+            # Google endpoint over TLS, never to a mock or vendor left in the
+            # variable from another provider's run.
+            host = (url.hostname or "").lower()
+            if self.token_command and not (
+                host in LOOPBACK_HOSTS
+                or (url.scheme == "https" and host.endswith(".googleapis.com"))
+            ):
+                raise JevError(
+                    f"SKILL_ROUTER_ENDPOINT must be a loopback address or an "
+                    f"https googleapis.com host for {self.name}"
+                )
+            return url
+        if "{project}" not in self.endpoint:
+            return urlsplit(self.endpoint)
+        found = self.project()
+        if found is None:
+            raise JevError(f"{' or '.join(self.project_envs)} is not set")
+        if not PROJECT_SHAPE.fullmatch(found[0]):
+            raise JevError(f"{found[1]} is not a Google Cloud project ID or number")
+        return urlsplit(self.endpoint.replace("{project}", found[0]))
+
     @property
     def model_env(self) -> str:
         """Return the variable that names the model for this provider only."""
@@ -265,9 +338,98 @@ class Provider:
 
     def auth_headers(self, key: str) -> dict[str, str]:
         """Return the header that carries the API key to this provider."""
-        if self.wire == "gemini":
-            return {"x-goog-api-key": key}
-        return {"Authorization": f"Bearer {key}"}
+        if self.key_header == "Authorization":
+            return {"Authorization": f"Bearer {key}"}
+        return {self.key_header: key}
+
+
+def header_safe(value: str) -> bool:
+    """Say whether a credential can be sent as one header value.
+
+    A line break would start a header of its own, and http.client sends a line
+    break followed by a space as a folded header instead of refusing it.
+    """
+    return bool(value) and not any(c.isspace() or not c.isprintable() for c in value)
+
+
+def _kill_group(process: subprocess.Popen) -> None:
+    """Kill every process left in the session `process` was started in."""
+    killpg = getattr(os, "killpg", None)  # POSIX only
+    if killpg is None:
+        process.kill()
+        return
+    try:
+        killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_token_command(command: tuple[str, ...], deadline: float, keys: str) -> str:
+    """Run `command` within the deadline and return the token it prints.
+
+    A missing program, a failure or an overrun is a JevError, so the route falls
+    back instead of crashing the hook; the hook's PATH is not always the shell's.
+    The command runs in a session of its own and the result is read when it
+    exits, not when its pipes close: a helper it started in the background could
+    hold them open past the deadline. Then the whole session is killed, at exit
+    or at the deadline, so nothing it started outlives the route. Its first
+    stderr line is kept as the detail, since gcloud says there why it has no
+    token (for example, that the login must be renewed).
+    """
+    program = shutil.which(command[0])
+    # A relative result means PATH holds "." or an empty entry, which would run
+    # a program of that name from the directory the hook happens to run in.
+    if program is None or not os.path.isabs(program):
+        raise JevError(f"{keys} is not set and {command[0]} is not on PATH")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise JevError("timeout")
+    try:
+        process = subprocess.Popen(
+            [program, *command[1:]],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise JevError(f"{command[0]}: {type(error).__name__}") from error
+    output: dict[str, bytes] = {}
+    readers = [
+        threading.Thread(
+            target=lambda n=name, f=stream: output.__setitem__(n, f.read()),
+            daemon=True,
+        )
+        for name, stream in (("out", process.stdout), ("err", process.stderr))
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        returncode = process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired as error:
+        raise JevError("timeout") from error
+    finally:
+        _kill_group(process)
+        process.wait()
+        for reader in readers:
+            reader.join(max(0.0, deadline - time.monotonic()))
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+    if "out" not in output or "err" not in output:
+        raise JevError("timeout")
+    shown = " ".join(command)
+    if returncode != 0:
+        lines = output["err"].decode(errors="replace").splitlines()
+        first = next((ln for ln in lines if ln.strip()), "")
+        raise JevError(
+            f"{shown} failed (exit {returncode})",
+            one_line(printable(first), ERROR_CHARS),
+        )
+    token = output["out"].decode(errors="replace").strip()
+    if not header_safe(token):
+        raise JevError(f"{shown} printed no usable token")
+    return token
 
 
 @dataclass(frozen=True)
@@ -305,6 +467,26 @@ PROVIDERS: dict[str, Provider] = {
             # Gemini-specific name wins: GOOGLE_API_KEY is often a key for other
             # Google APIs, which the Gemini API rejects as invalid.
             fallback_key_envs=("GOOGLE_API_KEY",),
+            key_header="x-goog-api-key",
+        ),
+        Provider(
+            "vertex",
+            "SKILL_ROUTER_VERTEX_ACCESS_TOKEN",
+            "https://aiplatform.googleapis.com/v1beta1/projects/{project}"
+            "/locations/global/decisions",
+            default_model=VERTEX_DEFAULT_MODEL,
+            wire="gemini",
+            jev=False,
+            by_name=True,
+            # The token of the account gcloud is logged in as, as in Google's
+            # guide for the preview. A token set in the variable wins, for
+            # shells without gcloud; it expires after about an hour.
+            token_command=("gcloud", "auth", "print-access-token"),
+            project_envs=("SKILL_ROUTER_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT"),
+            static_models=(
+                (VERTEX_DEFAULT_MODEL, "Gemini Decision 2 (preview)"),
+                ("gemini-decision-exp", "Gemini Decision 1 (preview)"),
+            ),
         ),
     )
 }
@@ -954,10 +1136,15 @@ class Jev:
     which saves a second TLS handshake on every route.
     """
 
-    def __init__(self, deadline: float, provider: Provider, model: str) -> None:
+    def __init__(
+        self, deadline: float, provider: Provider, model: str, key: str | None = None
+    ) -> None:
         self.deadline = deadline
         self.provider = provider
         self.model = model
+        # A route fetches the credential once and hands it to every client, so a
+        # token command runs once per route, not once per parallel request.
+        self.key = key
         self.conn: http.client.HTTPConnection | None = None
 
     def close(self) -> None:
@@ -968,9 +1155,7 @@ class Jev:
 
     def endpoint(self) -> SplitResult:
         """Return the System One URL, which SKILL_ROUTER_ENDPOINT replaces."""
-        return urlsplit(
-            os.environ.get("SKILL_ROUTER_ENDPOINT") or self.provider.endpoint
-        )
+        return self.provider.url()
 
     def ask(self, state: dict, questions: dict) -> dict:
         """Send one System One request and return the parsed response body.
@@ -993,8 +1178,11 @@ class Jev:
         """Return the provider's models as (name, one-line note) pairs.
 
         The list lives next to the System One endpoint, at `models` in place of
-        the last path segment, and keeps a query string the endpoint carries.
+        the last path segment, and keeps a query string the endpoint carries. A
+        provider with a fixed list is not asked.
         """
+        if self.provider.static_models:
+            return sorted(self.provider.static_models)
         url = self.endpoint()
         queries = [q for q in (url.query, self.provider.models_query) if q]
         url = url._replace(
@@ -1015,10 +1203,9 @@ class Jev:
         Returns the JSON body of a 200 response and the provider's message in it,
         if any. A redirect is an error, so the key reaches no host but `url`'s.
         """
-        found = self.provider.api_key()
-        if found is None:
-            raise JevError(f"{self.provider.key_names()} is not set")
-        key = found[0]
+        if self.key is None:
+            self.key = self.provider.credential(self.deadline)
+        key = self.key
         factory = (
             http.client.HTTPSConnection
             if url.scheme == "https"
@@ -1274,7 +1461,10 @@ def route(
 
     def run() -> None:
         try:
-            clients = [Jev(deadline, chosen, model) for _ in index["groups"]]
+            # A missing project fails before a token is fetched for nothing.
+            chosen.url()
+            key = chosen.credential(deadline)
+            clients = [Jev(deadline, chosen, model, key) for _ in index["groups"]]
             box["result"] = _route(request, index, clients, use_gate)
         except JevError as error:
             box["error"] = error
@@ -1621,14 +1811,32 @@ def status_lines(selection: Selection) -> list[str]:
         model = resolve_model(chosen, selection.model)
     except JevError as error:
         model = str(error)
+    lines = [f"provider: {chosen.name}", f"model: {model}"]
+    if chosen.project_envs:
+        project = chosen.project()
+        if project is None:
+            lines.append(f"project: MISSING ({' or '.join(chosen.project_envs)})")
+        else:
+            usable = PROJECT_SHAPE.fullmatch(project[0]) is not None
+            lines.append(
+                f"project: {printable(project[0])[:64]} ({project[1]}"
+                f"{'' if usable else '; NOT a project ID or number'})"
+            )
     found = chosen.api_key()
-    return [
-        f"provider: {chosen.name}",
-        f"model: {model}",
-        f"api key: present ({found[1]})"
-        if found
-        else f"api key: MISSING ({chosen.key_names()})",
-    ]
+    if found:
+        lines.append(f"api key: present ({found[1]})")
+    elif chosen.token_command:
+        # The command is not run here: status reports what a route would use
+        # without fetching a credential.
+        program = chosen.token_command[0]
+        lines.append(
+            f"api key: from `{' '.join(chosen.token_command)}` "
+            f"({chosen.key_names()} not set; "
+            f"{program} {'found' if shutil.which(program) else 'NOT on PATH'})"
+        )
+    else:
+        lines.append(f"api key: MISSING ({chosen.key_names()})")
+    return lines
 
 
 def list_models(selection: Selection, timeout_ms: int) -> str:
@@ -1665,15 +1873,16 @@ def main(argv: list[str] | None = None) -> int:
         "--provider",
         metavar="{" + ",".join(PROVIDERS) + "}",
         help="who answers the questions (default: SKILL_ROUTER_PROVIDER, else the "
-        "first of typesafe and openrouter whose API key is set; gemini is used "
-        "only when named)",
+        "first of typesafe and openrouter whose API key is set; gemini and "
+        "vertex are used only when named)",
     )
     parser.add_argument(
         "--model",
         metavar="NAME",
         help="model to ask (default: SKILL_ROUTER_<PROVIDER>_MODEL, else "
         f"SKILL_ROUTER_MODEL for a Jev provider, else {DEFAULT_MODEL}, or "
-        f"{GEMINI_DEFAULT_MODEL} on gemini); `models` lists the names",
+        f"{GEMINI_DEFAULT_MODEL} on gemini, {VERTEX_DEFAULT_MODEL} on vertex); "
+        "`models` lists the names",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="install the script, build the index, report status")

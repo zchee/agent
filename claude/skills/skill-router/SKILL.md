@@ -20,8 +20,9 @@ edit files or write code, and here it is asked nothing else. All decisions
 script needs only the standard library and one API key in the environment:
 `TYPESAFE_API_KEY` to call TypeSafe, `OPENROUTER_API_KEY` to call Jev through
 OpenRouter, or `GEMINI_API_KEY` (else `GOOGLE_API_KEY`) to call Google's decision model
-`gemini-decision-1` (see "Choosing the provider"). Never print or read any of
-the keys yourself; the script reads it.
+`gemini-decision-1`; Google's `gemini-decision-exp2` on Vertex AI needs a project
+and a gcloud login instead (see "Choosing the provider"). Never print or read any
+of the keys or tokens yourself; the script reads them.
 
 State (the installed copy of the script, the index, the validation cases, the
 log) lives in `~/.claude/skill-router/`. `CLAUDE_CONFIG_DIR` or `SKILL_ROUTER_HOME`
@@ -61,29 +62,44 @@ for the full result.
 Jev is served by TypeSafe and, in the same request and response format, by
 OpenRouter. Google's Decisions API (Generative Language API) serves its own
 decision model, `gemini-decision-1`, which answers the same question types in a
-different envelope; the script translates both ways. The questions, the
-thresholds and the decision are the same on all three; the endpoint, the key,
-the bill and, for Gemini, the model differ.
+different envelope; the script translates both ways. Google Cloud serves the same
+Decisions API on Vertex AI as an allowlisted preview with `gemini-decision-exp2`
+(Gemini Decision 2) and `gemini-decision-exp`. The questions, the thresholds and
+the decision are the same on all four; the endpoint, the credential, the bill
+and, for Gemini and Vertex AI, the model differ.
 
 | Provider | Key | Endpoint |
 |---|---|---|
 | `typesafe` | `TYPESAFE_API_KEY` | `https://api.typesafe.ai/v1/systemone` |
 | `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1/systemone` |
 | `gemini` | `GEMINI_API_KEY`, else `GOOGLE_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/decisions` |
+| `vertex` | `SKILL_ROUTER_VERTEX_ACCESS_TOKEN`, else `gcloud auth print-access-token` | `https://aiplatform.googleapis.com/v1beta1/projects/<project>/locations/global/decisions` |
 
 - Name the provider with `$ROUTER --provider openrouter <command>` (the option goes
   before the command) or with `SKILL_ROUTER_PROVIDER=openrouter`. Without either,
   the script calls TypeSafe when `TYPESAFE_API_KEY` is set and OpenRouter when
   only `OPENROUTER_API_KEY` is.
-- Gemini is used only when it is named. `GEMINI_API_KEY` and `GOOGLE_API_KEY`
-  are often set for other Google tools, and their presence must not send the
-  request and the skill directory to Google. The key is read from
-  `GEMINI_API_KEY` first and from `GOOGLE_API_KEY` when that is unset or empty,
-  the reverse of Google's SDKs: `GOOGLE_API_KEY` is often a key for other Google
-  APIs, which the Gemini API rejects (`API_KEY_INVALID`).
+- Gemini and Vertex AI are used only when named. `GEMINI_API_KEY`,
+  `GOOGLE_API_KEY` and `GOOGLE_CLOUD_PROJECT` are often set for other Google
+  tools, and their presence must not send the request and the skill directory to
+  Google. The Gemini key is read from `GEMINI_API_KEY` first and from
+  `GOOGLE_API_KEY` when that is unset or empty, the reverse of Google's SDKs:
+  `GOOGLE_API_KEY` is often a key for other Google APIs, which the Gemini API
+  rejects (`API_KEY_INVALID`).
+- Vertex AI reads the project from `SKILL_ROUTER_VERTEX_PROJECT`, else
+  `GOOGLE_CLOUD_PROJECT`, and runs `gcloud auth print-access-token` once per
+  route unless `SKILL_ROUTER_VERTEX_ACCESS_TOKEN` is set; the token is never
+  stored. The project must be allowlisted for the preview and the account needs
+  `aiplatform.endpoints.predict` on it. Without a project, a token or `gcloud`
+  on `PATH`, the route falls back and says which. `SKILL_ROUTER_ENDPOINT` is
+  refused for Vertex AI unless it is a loopback address or an `https`
+  `googleapis.com` host, so the Google token cannot reach another vendor.
 - The 70% threshold and the gate were set for Jev. `gemini-decision-1` passed 9
   of 10 validation cases on 2026-12-11 with no wrong load; run `$ROUTER --provider
   gemini validate` on the user's own directory before relying on it.
+  `gemini-decision-exp2` has not been validated, and Google says thresholds do
+  not carry over from Gemini Decision 1; run `$ROUTER --provider vertex validate`
+  before relying on it.
 - `auto status` and `setup` print the provider this environment selects and
   whether its key is present. `route --explain` prints the provider and the
   model that answered and, on OpenRouter, what the call cost.
@@ -93,18 +109,20 @@ the bill and, for Gemini, the model differ.
 ## Choosing the model
 
 TypeSafe and OpenRouter default to the alias `jev-latest`; Gemini defaults to
-`gemini-decision-1`. `$ROUTER models` lists the models the selected provider
+`gemini-decision-1`; Vertex AI defaults to `gemini-decision-exp2`. `$ROUTER models`
+lists the models the selected provider
 publishes; `$ROUTER --provider openrouter models` lists another provider's.
 TypeSafe's list can hold its aliases only; it accepts the versioned names too.
-Gemini's list holds only the models that serve `createDecision`.
+Gemini's list holds only the models that serve `createDecision`. Vertex AI
+documents no list, so `models` prints the two preview IDs without a request.
 
 - `$ROUTER --model <name> <command>` names the model for one command (the option
   goes before the command). In the environment, `SKILL_ROUTER_TYPESAFE_MODEL`,
-  `SKILL_ROUTER_OPENROUTER_MODEL` and `SKILL_ROUTER_GEMINI_MODEL` name it for one
-  provider, and `SKILL_ROUTER_MODEL` for a Jev provider (TypeSafe, OpenRouter)
-  whose own variable is not set. The order is: the option, the provider's
-  variable, `SKILL_ROUTER_MODEL` (not on Gemini, which has no Jev), the
-  provider's default.
+  `SKILL_ROUTER_OPENROUTER_MODEL`, `SKILL_ROUTER_GEMINI_MODEL` and
+  `SKILL_ROUTER_VERTEX_MODEL` name it for one provider, and `SKILL_ROUTER_MODEL`
+  for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set. The
+  order is: the option, the provider's variable, `SKILL_ROUTER_MODEL` (not on
+  Gemini or Vertex AI, which have no Jev), the provider's default.
 - The providers spell the same version differently: `jev-1.14.0` at TypeSafe,
   `jev-1.14` at OpenRouter. A name the provider does not know is an `http 400`
   fallback on every route, so pin a version with the per-provider variables.
@@ -118,7 +136,8 @@ Gemini's list holds only the models that serve `createDecision`.
   prints the model that answered and, when it differs, the name that was asked
   for; Gemini names no answering model, so only the requested name is printed.
   The hook's note and the one-line announcement name `gemini-decision-1` (or the
-  model asked for) on Gemini and say "Jev" on TypeSafe and OpenRouter, whichever
+  model asked for) on Gemini, `gemini-decision-exp2` (or the model asked for) on
+  Vertex AI, and say "Jev" on TypeSafe and OpenRouter, whichever
   model answered there; name the model yourself when an OpenRouter route used a
   model that is not Jev.
 
@@ -247,6 +266,7 @@ default one):
 | Test one request | `python3 ~/.claude/skill-router/skill_router.py route "<request>" --explain` |
 | Test one request through OpenRouter | `python3 ~/.claude/skill-router/skill_router.py --provider openrouter route "<request>" --explain` |
 | Test one request through Gemini | `python3 ~/.claude/skill-router/skill_router.py --provider gemini route "<request>" --explain` |
+| Test one request through Vertex AI | `SKILL_ROUTER_VERTEX_PROJECT=<project> python3 ~/.claude/skill-router/skill_router.py --provider vertex route "<request>" --explain` |
 | List the models of a provider | `python3 ~/.claude/skill-router/skill_router.py --provider openrouter models` |
 | Test one request with another model | `python3 ~/.claude/skill-router/skill_router.py --model jev-1.13.0 route "<request>" --explain` |
 | Run the validation set | `python3 ~/.claude/skill-router/skill_router.py validate` |
@@ -262,10 +282,14 @@ directory (names, descriptions, and for the few finalists the opening of their
 SKILL.md) to the provider: `api.typesafe.ai`, billed to the user's
 `TYPESAFE_API_KEY`, `openrouter.ai`, billed to their `OPENROUTER_API_KEY`, or
 `generativelanguage.googleapis.com`, billed to the Google Cloud project of their
-`GEMINI_API_KEY` (or `GOOGLE_API_KEY`). OpenRouter passes the request on to the vendor of the selected
+`GEMINI_API_KEY` (or `GOOGLE_API_KEY`), or `aiplatform.googleapis.com` through
+their allowlisted project, not billed during the preview. OpenRouter passes the
+request on to the vendor of the selected
 model (TypeSafe for Jev), so both companies see it. Google's pricing page says
 free-tier input is used to improve its products and paid-tier input is not;
-say which applies when the user has not chosen. A call
+say which applies when the user has not chosen. The Vertex AI preview's terms
+forbid confidential data and production use: tell the user before turning
+automatic mode on with `vertex`, since it sends every prompt. A call
 costs well under a tenth of a cent at the published per-token price. For each
 `route` and hook call the local log `~/.claude/skill-router/route.jsonl` keeps the
 decision, latency and a hash of the request, not its text.
@@ -282,9 +306,10 @@ of the questions:
    the `fits` score? Read `references/design.md` for what each number means, how
    large directories are split into domain groups, and which changes are safe.
 
-Environment switches: `SKILL_ROUTER_PROVIDER` (`typesafe`, `openrouter` or
-`gemini`), `SKILL_ROUTER_TIMEOUT_MS`, `SKILL_ROUTER_TYPESAFE_MODEL`,
-`SKILL_ROUTER_OPENROUTER_MODEL`, `SKILL_ROUTER_GEMINI_MODEL` and
+Environment switches: `SKILL_ROUTER_PROVIDER` (`typesafe`, `openrouter`,
+`gemini` or `vertex`), `SKILL_ROUTER_VERTEX_PROJECT`, `SKILL_ROUTER_TIMEOUT_MS`,
+`SKILL_ROUTER_TYPESAFE_MODEL`, `SKILL_ROUTER_OPENROUTER_MODEL`,
+`SKILL_ROUTER_GEMINI_MODEL`, `SKILL_ROUTER_VERTEX_MODEL` and
 `SKILL_ROUTER_MODEL` (pin a version once thresholds matter to you; the default
 alias moves with releases, see "Choosing the model"), `SKILL_ROUTER_HOME` (state
 directory), `--project <dir>`.
