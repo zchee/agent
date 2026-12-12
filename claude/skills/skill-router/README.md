@@ -16,8 +16,9 @@ several plausible ones, and none when nothing fits.
   are decided by one Python script, not by a prompt.
 - **Fails open.** A Jev error, a timeout or a missing API key yields a
   `fallback` result and the normal skill selection runs.
-- **Two providers.** Jev is called at TypeSafe or through OpenRouter, with the
-  same questions and the same decision.
+- **Three providers.** Jev is called at TypeSafe or through OpenRouter, and
+  Google's `gemini-decision-1` through the Gemini Decisions API, with the same
+  questions and the same decision.
 - **No dependencies.** Python 3.9+ standard library only.
 
 ## Contents
@@ -46,7 +47,9 @@ several plausible ones, and none when nothing fits.
 Routing takes two requests to a System One endpoint:
 `POST https://api.typesafe.ai/v1/systemone`, or
 `POST https://openrouter.ai/api/v1/systemone` when
-[OpenRouter is the provider](#providers). The design follows TypeSafe's
+[OpenRouter is the provider](#providers), or
+`POST https://generativelanguage.googleapis.com/v1beta/decisions` when Gemini
+is. The design follows TypeSafe's
 [Skill suggestion cookbook](https://docs.typesafe.ai/cookbooks/skill_suggestion.md).
 The state sent with both requests is `{"request": "<the user's words>"}`.
 
@@ -89,8 +92,8 @@ group go to the verify request, which picks the final winner.
 ## Requirements
 
 - Python 3.9 or newer (`python3` on `PATH`)
-- A TypeSafe API key in the environment as `TYPESAFE_API_KEY`, or an
-  OpenRouter API key as `OPENROUTER_API_KEY`
+- A TypeSafe API key in the environment as `TYPESAFE_API_KEY`, an OpenRouter
+  API key as `OPENROUTER_API_KEY`, or a Gemini API key as `GEMINI_API_KEY` or `GOOGLE_API_KEY`
 - Claude Code, for the skill itself and for automatic mode
 
 ## Installation
@@ -187,24 +190,47 @@ the same request and returns the same response
 ([OpenRouter's guide](https://openrouter.ai/docs/guides/community/typesafe-sdk)).
 The router sends the same two requests to either one.
 
+Google's [Decisions API](https://aistudio.google.com/docs/decisions-api) serves
+a decision model of its own, `gemini-decision-1`, through the Generative
+Language API. It asks the same `choice` and `noul` questions and returns the
+same answers, in a different envelope, which the script translates in both
+directions (see `references/design.md`).
+
 | Provider | API key | Endpoint | Billed by |
 |---|---|---|---|
 | `typesafe` | `TYPESAFE_API_KEY` | `https://api.typesafe.ai/v1/systemone` | TypeSafe |
 | `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1/systemone` | OpenRouter |
+| `gemini` | `GEMINI_API_KEY`, else `GOOGLE_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/decisions` | the key's Google Cloud project |
 
 The provider is chosen in this order:
 
 1. `--provider NAME` on the command line;
 2. `SKILL_ROUTER_PROVIDER` in the environment;
-3. the first provider in the table whose API key is set, so a machine that has
-   both keys keeps calling TypeSafe;
+3. the first of `typesafe` and `openrouter` whose API key is set, so a machine
+   that has both keys keeps calling TypeSafe;
 4. `typesafe`, when neither key is set (the route then falls back with
    `TYPESAFE_API_KEY is not set`).
+
+`gemini` is used only when it is named in step 1 or 2. `GEMINI_API_KEY` and
+`GOOGLE_API_KEY` are often set for other Google tools, and their presence alone
+must not send your prompts and skill directory to Google.
+
+The key is read from `GEMINI_API_KEY`, and from `GOOGLE_API_KEY` when that is
+unset or empty. Google's SDKs prefer `GOOGLE_API_KEY` when both are set; this
+script does the opposite, because `GOOGLE_API_KEY` is often a key for other
+Google APIs that the Gemini API rejects with `API_KEY_INVALID`. `auto status`
+names the variable the key was read from.
 
 Route one request through OpenRouter:
 
 ```bash
 python3 ~/.claude/skill-router/skill_router.py --provider openrouter route "Review PR #482 for correctness bugs before I merge it." --explain
+```
+
+Route one request through Gemini:
+
+```bash
+python3 ~/.claude/skill-router/skill_router.py --provider gemini route "Review PR #482 for correctness bugs before I merge it." --explain
 ```
 
 Only the chosen provider's key is sent, and only to that provider's endpoint.
@@ -213,23 +239,28 @@ key goes to that address instead.
 
 A provider name the script does not know is handled in two ways. In
 `SKILL_ROUTER_PROVIDER`, or in a registered hook command, it is a fallback with
-the reason `unknown provider '<name>', expected typesafe or openrouter`, so a
+the reason `unknown provider '<name>', expected typesafe, openrouter or gemini`, so a
 typo cannot block a prompt. Given as `--provider` to any other command it is a
 usage error and the command exits with status 2.
 
 Differences that are visible to you:
 
-- **Model names.** The two providers spell a pinned version differently, and
-  OpenRouter serves more models. See [Models](#models).
+- **Model names.** The two Jev providers spell a pinned version differently,
+  OpenRouter serves more models, and Gemini serves `gemini-decision-1`, not Jev.
+  See [Models](#models).
 - **Latency.** OpenRouter is one more hop. On 2026-12-06 the same request
   from the same machine took 417 to 455 ms at TypeSafe (five routes) and 742 to
   1,017 ms through OpenRouter (six routes), both inside the default 2000 ms
-  deadline.
+  deadline. Through Gemini a full route took 828 ms median and 951 ms at most
+  (ten validation routes, 2026-12-11).
+- **Model name in the answer.** Gemini's response names no model, so
+  `route --explain` prints only the name that was asked for.
 - **Cost.** OpenRouter returns the price of each call in `usage.cost`. The
   router adds the two requests up and shows the sum in `route --explain`, in
-  the `validate` summary, in `--json` and in the log. TypeSafe reports tokens
-  only.
-- **Errors.** When a provider answers with an error, its own message follows
+  the `validate` summary, in `--json` and in the log. TypeSafe and Gemini
+  report tokens only.
+- **Errors.** When a provider answers with an error (for Gemini, also a
+  request blocked by its safety filter, HTTP 400), its own message follows
   the reason, for example
   `jev unavailable (http 400): Model typesafe/jev-1.14.0 does not exist`. The
   message is printed, and returned by `--json` as `detail`. It is not written
@@ -237,7 +268,9 @@ Differences that are visible to you:
 
 ## Models
 
-Both providers default to the alias `jev-latest`, which moves with releases.
+TypeSafe and OpenRouter default to the alias `jev-latest`, which moves with
+releases. Gemini defaults to `gemini-decision-1`, the only decision model its
+list held on 2026-12-11.
 List the names a provider accepts:
 
 ```bash
@@ -269,7 +302,13 @@ typesafe/jev-1.14                           TypeSafe: Jev 1.14; $0.042 per Mtok
 
 `models` needs the selected provider's API key. TypeSafe's list comes from
 `GET /v1/models`; OpenRouter's from its Models API, limited to the models one of
-its Decisions APIs serves, with the price per million input tokens.
+its Decisions APIs serves, with the price per million input tokens; Gemini's
+from `GET /v1beta/models`, limited to the models that serve `createDecision`:
+
+```
+provider: gemini; selected model: gemini-decision-1
+gemini-decision-1  Gemini Decision 1; gemini-decision-1
+```
 
 TypeSafe's list held only the two aliases for the account it was run with. The
 versioned names on [TypeSafe's model page](https://docs.typesafe.ai/models.md),
@@ -278,10 +317,11 @@ versioned names on [TypeSafe's model page](https://docs.typesafe.ai/models.md),
 The model is chosen in this order:
 
 1. `--model NAME` on the command line;
-2. the provider's own variable, `SKILL_ROUTER_TYPESAFE_MODEL` or
-   `SKILL_ROUTER_OPENROUTER_MODEL`;
-3. `SKILL_ROUTER_MODEL`, which applies to either provider;
-4. `jev-latest`.
+2. the provider's own variable, `SKILL_ROUTER_TYPESAFE_MODEL`,
+   `SKILL_ROUTER_OPENROUTER_MODEL` or `SKILL_ROUTER_GEMINI_MODEL`;
+3. `SKILL_ROUTER_MODEL`, which applies to the two Jev providers only: it names
+   a Jev version, which Gemini would reject on every route;
+4. the provider's default, `jev-latest` or `gemini-decision-1`.
 
 The name is sent as written, without surrounding whitespace. An empty variable
 counts as not set; an empty `--model` is a usage error, except in a hook
@@ -321,7 +361,9 @@ What to know before choosing:
 - **The thresholds are Jev's.** The 0.70 load threshold, the gate thresholds
   and the option and token limits were set for Jev. Another model's
   probabilities are calibrated differently, so run `validate` with it before
-  relying on it. TypeSafe accepts Jev models only.
+  relying on it. TypeSafe accepts Jev models only. `gemini-decision-1` passed 9
+  of 10 validation cases with no wrong load (see
+  [Measured behaviour](#measured-behaviour)).
 - **Another vendor's model sends your data to that vendor.** See
   [Privacy and cost](#privacy-and-cost).
 
@@ -349,7 +391,7 @@ Global options, placed before the command:
 |---|---|
 | `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR`, else the current directory. |
 | `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 2000. |
-| `--provider NAME` | `typesafe` or `openrouter`. Default: see [Providers](#providers). |
+| `--provider NAME` | `typesafe`, `openrouter` or `gemini`. Default: see [Providers](#providers). |
 | `--model NAME` | Model to ask. Default: see [Models](#models). |
 
 Every command exits 0 for a routing outcome, including a fallback, so callers
@@ -494,14 +536,17 @@ missing script.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
-| `TYPESAFE_API_KEY` | (one of the two keys is required) | Bearer token for the TypeSafe API. Read at call time; never printed or logged. |
-| `OPENROUTER_API_KEY` | (one of the two keys is required) | Bearer token for OpenRouter. Read at call time; never printed or logged. |
-| `SKILL_ROUTER_PROVIDER` | the first provider whose key is set | `typesafe` or `openrouter`. See [Providers](#providers). |
+| `TYPESAFE_API_KEY` | (the chosen provider's key is required) | Bearer token for the TypeSafe API. Read at call time; never printed or logged. |
+| `OPENROUTER_API_KEY` | (the chosen provider's key is required) | Bearer token for OpenRouter. Read at call time; never printed or logged. |
+| `GEMINI_API_KEY` | (the chosen provider's key is required) | API key for the Gemini Decisions API, sent as `x-goog-api-key`. Read at call time; never printed or logged. Its presence alone does not select Gemini. |
+| `GOOGLE_API_KEY` | (the chosen provider's key is required) | Read for Gemini when `GEMINI_API_KEY` is unset or empty. Same handling as `GEMINI_API_KEY`. |
+| `SKILL_ROUTER_PROVIDER` | the first of `typesafe` and `openrouter` whose key is set | `typesafe`, `openrouter` or `gemini`. See [Providers](#providers). |
 | `SKILL_ROUTER_TIMEOUT_MS` | `2000` | Deadline for a whole route, both requests included. Past it the result is a fallback. |
 | `SKILL_ROUTER_TYPESAFE_MODEL` | — | Model to ask at TypeSafe, for example `jev-1.14.0`. See [Models](#models). |
 | `SKILL_ROUTER_OPENROUTER_MODEL` | — | Model to ask at OpenRouter, for example `jev-1.14`. |
-| `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a provider whose own variable is not set. The default alias moves with releases; pin a version if you depend on exact scores. |
-| `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | System One endpoint, for either provider. Used by the tests to point at a local server. |
+| `SKILL_ROUTER_GEMINI_MODEL` | `gemini-decision-1` | Model to ask at Gemini. |
+| `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set; Gemini ignores it. The default alias moves with releases; pin a version if you depend on exact scores. |
+| `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | Endpoint that replaces the chosen provider's own, in that provider's format. Used by the tests to point at a local server. |
 | `SKILL_ROUTER_HOME` | see [State directory](#state-directory) | Where state is kept. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's configuration directory. |
 | `CLAUDE_PROJECT_DIR` | current directory | The workspace. Claude Code sets it for hooks. |
@@ -586,7 +631,8 @@ changes are safe. Do not fit the thresholds to a handful of validation cases.
 
 ## Privacy and cost
 
-Each route sends to the provider, `api.typesafe.ai` or `openrouter.ai`:
+Each route sends to the provider, `api.typesafe.ai`, `openrouter.ai` or
+`generativelanguage.googleapis.com`:
 
 - the request text, up to 4,000 characters;
 - every indexed skill's name and one-line description;
@@ -601,6 +647,14 @@ OpenRouter passes the request on to the vendor of the selected model, which
 is TypeSafe for Jev. With `openrouter`, both OpenRouter and that vendor receive
 it, and both data policies apply. Selecting another vendor's model therefore
 sends the request and the skill directory to that vendor.
+
+With `gemini`, Google receives the request and the directory, and the call is
+billed to the Google Cloud project that owns the key. Google's
+[pricing page](https://aistudio.google.com/docs/pricing) lists
+`gemini-decision-1` at $0.10 per million input tokens on the paid tier and free
+of charge on the free tier, and states that free-tier content is used to improve
+Google's products and paid-tier content is not. Know which tier the key's
+project is on before turning automatic mode on with it.
 
 Jev 1.14 is priced per input token ($0.042 per million at the time of writing;
 output is free). With about 150 skills a route is about 9,000 tokens, which is
@@ -638,6 +692,13 @@ not a benchmark.
   to 455 ms at TypeSafe; a route stopped at the gate took 462 ms against
   264 ms (one run each).
 
+- **Through Gemini** (2026-12-11, `gemini-decision-1`, 182 skills in one
+  ranking request): the ten validation cases gave 9 passes, 0 wrong loads and
+  1 miss. The miss was the Go feature-implementation case, whose best candidate
+  reached 0.49 against the 0.70 threshold. The refactoring case passed at 0.72,
+  close enough to the threshold to flip between runs. A full route took 828 ms
+  median and 951 ms at most; the ten routes used 87,765 input tokens.
+
 ## Limitations
 
 - **The directory is only as good as its descriptions.** Generic "do the task"
@@ -653,9 +714,9 @@ not a benchmark.
 - **Token counts are estimated** as UTF-8 bytes / 3, on the safe side of the
   API limits.
 - **No retries.** A failed request is a fallback, by design.
-- **Only Jev was measured.** The thresholds and the accuracy figures above are
-  Jev's. Other vendors' models on OpenRouter were checked for format
-  compatibility only.
+- **Jev and Gemini were measured.** The thresholds were set for Jev; Gemini was
+  checked with the ten validation cases only. Other vendors' models on
+  OpenRouter were checked for format compatibility only.
 - **OpenRouter was checked with one library.** A directory that fits one ranking
   request (about 9k tokens) works. The split into parallel groups and the
   255-option and 32k-token limits were not exercised through OpenRouter.

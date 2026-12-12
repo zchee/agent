@@ -5,9 +5,11 @@
 Jev (TypeSafe's System One model) answers typed questions only: it ranks the skill
 directory and scores the top candidates. Every decision (threshold, fallback, what
 gets loaded) is made in this file. Routing sends POST /v1/systemone to TypeSafe or
-to OpenRouter (which serves the same wire format); the `models` command sends one
-GET for the provider's model list. Nothing a model returns is executed: a Choice
-can only name an option that was sent.
+to OpenRouter (which serves the same wire format), or, when named, POST
+/v1beta/decisions to Google's Decisions API (gemini-decision-1), which asks the
+same question types in its own envelope; the `models` command sends one GET for
+the provider's model list. Nothing a model returns is executed: a Choice can only
+name an option that was sent.
 
 Standard library only, so the UserPromptSubmit hook starts in tens of milliseconds
 and runs under any python3 (3.9+).
@@ -50,6 +52,7 @@ SHORTLIST_SINGLE = 3
 SHORTLIST_PER_GROUP = 2
 DEFAULT_TIMEOUT_MS = 2000
 DEFAULT_MODEL = "jev-latest"
+GEMINI_DEFAULT_MODEL = "gemini-decision-1"
 MODEL_CHARS = 200
 MODELS_TIMEOUT_MS = 10_000
 ERROR_CHARS = 120
@@ -216,17 +219,55 @@ class JevError(Exception):
 
 @dataclass(frozen=True)
 class Provider:
-    """A service that serves the System One wire format."""
+    """A service that answers the router's typed questions.
+
+    `wire` names the request format: "systemone" for TypeSafe's System One API
+    (also served by OpenRouter), "gemini" for Google's Decisions API, which asks
+    the same question types in a different envelope. `jev` says whether the
+    provider serves Jev, so that SKILL_ROUTER_MODEL, which names a Jev version,
+    is never sent to one that does not. `by_name` keeps a provider out of the
+    key-based default: its key is often set for other tools, and the request and
+    the skill directory must not go to a new vendor unless it was named.
+    """
 
     name: str
     key_env: str
     endpoint: str
     models_query: str = ""
+    default_model: str = DEFAULT_MODEL
+    wire: str = "systemone"
+    jev: bool = True
+    by_name: bool = False
+    # Variables read, in order, when `key_env` is not set.
+    fallback_key_envs: tuple[str, ...] = ()
+
+    @property
+    def key_envs(self) -> tuple[str, ...]:
+        """Return every variable that can hold the API key, in the order read."""
+        return (self.key_env, *self.fallback_key_envs)
+
+    def api_key(self) -> tuple[str, str] | None:
+        """Return the first API key set and the variable it came from."""
+        for env in self.key_envs:
+            value = os.environ.get(env)
+            if value:
+                return value, env
+        return None
+
+    def key_names(self) -> str:
+        """Name the variables that can hold the key, for messages."""
+        return " or ".join(self.key_envs)
 
     @property
     def model_env(self) -> str:
         """Return the variable that names the model for this provider only."""
         return f"SKILL_ROUTER_{self.name.upper()}_MODEL"
+
+    def auth_headers(self, key: str) -> dict[str, str]:
+        """Return the header that carries the API key to this provider."""
+        if self.wire == "gemini":
+            return {"x-goog-api-key": key}
+        return {"Authorization": f"Bearer {key}"}
 
 
 @dataclass(frozen=True)
@@ -250,6 +291,20 @@ PROVIDERS: dict[str, Provider] = {
             "OPENROUTER_API_KEY",
             "https://openrouter.ai/api/v1/systemone",
             "output_modalities=decisions",
+        ),
+        Provider(
+            "gemini",
+            "GEMINI_API_KEY",
+            "https://generativelanguage.googleapis.com/v1beta/decisions",
+            "pageSize=1000",
+            default_model=GEMINI_DEFAULT_MODEL,
+            wire="gemini",
+            jev=False,
+            by_name=True,
+            # Google's SDKs read both names and prefer GOOGLE_API_KEY. Here the
+            # Gemini-specific name wins: GOOGLE_API_KEY is often a key for other
+            # Google APIs, which the Gemini API rejects as invalid.
+            fallback_key_envs=("GOOGLE_API_KEY",),
         ),
     )
 }
@@ -677,17 +732,19 @@ def resolve_provider(name: str | None = None) -> Provider:
     """Return the provider to call.
 
     A name (the argument, else SKILL_ROUTER_PROVIDER) wins. Without one, the first
-    provider whose API key is set is used, and the first provider when none is.
+    provider whose API key is set is used, and the first provider when none is;
+    a provider marked `by_name` is used only when it is named.
     """
     name = (name or os.environ.get("SKILL_ROUTER_PROVIDER") or "").strip().lower()
     if name:
         if name not in PROVIDERS:
+            *rest, last = PROVIDERS
             raise JevError(
-                f"unknown provider {name[:32]!r}, expected {' or '.join(PROVIDERS)}"
+                f"unknown provider {name[:32]!r}, expected {', '.join(rest)} or {last}"
             )
         return PROVIDERS[name]
-    known = list(PROVIDERS.values())
-    return next((p for p in known if os.environ.get(p.key_env)), known[0])
+    known = [p for p in PROVIDERS.values() if not p.by_name]
+    return next((p for p in known if p.api_key()), known[0])
 
 
 def check_model(name: str) -> str:
@@ -707,14 +764,14 @@ def resolve_model(provider: Provider, name: str | None = None) -> str:
     """Return the model to ask at a provider.
 
     A name (the argument) wins, then the provider's own variable, then
-    SKILL_ROUTER_MODEL, then the default alias. The providers spell the same
-    version differently, which is why each has a variable of its own.
+    SKILL_ROUTER_MODEL for a provider that serves Jev, then the provider's
+    default. The providers spell the same version differently, which is why each
+    has a variable of its own; SKILL_ROUTER_MODEL names a Jev version, which a
+    provider without Jev would reject on every route.
     """
+    generic = os.environ.get("SKILL_ROUTER_MODEL") if provider.jev else None
     return check_model(
-        name
-        or os.environ.get(provider.model_env)
-        or os.environ.get("SKILL_ROUTER_MODEL")
-        or DEFAULT_MODEL
+        name or os.environ.get(provider.model_env) or generic or provider.default_model
     )
 
 
@@ -726,8 +783,9 @@ def printable(text: str) -> str:
 def error_message(body: object, secret: str) -> str:
     """Return the one-line message of an error body, or '' when it has none.
 
-    OpenRouter reports `{"error": {"message": ...}}`; TypeSafe reports `detail` as
-    a string or as an object with a `message`. Nothing else of the body is kept.
+    OpenRouter and Gemini report `{"error": {"message": ...}}`; TypeSafe reports
+    `detail` as a string or as an object with a `message`. Nothing else of the
+    body is kept.
     The message is printed, so an echo of the API key is blanked and characters
     that could drive a terminal are dropped.
     """
@@ -753,12 +811,15 @@ def _price(per_token: object) -> str:
 
 
 def model_rows(body: object) -> list[tuple[str, str]] | None:
-    """Read a model listing in either provider's shape as (name, note) pairs.
+    """Read a model listing in any provider's shape as (name, note) pairs.
 
     TypeSafe lists `models`, each with a name, a release date and a description.
     OpenRouter lists `data`, each with an id, a display name, a price per input
     token and the APIs that serve it; a model no Decisions API serves cannot answer
-    the router's questions and is left out. None when the body is neither shape.
+    the router's questions and is left out. Gemini lists `models`, each with a
+    `models/`-prefixed name, a display name, a version and, for most, the methods
+    it supports; only those with `createDecision` can answer. None when the body is
+    none of these shapes.
     """
     if not isinstance(body, dict):
         return None
@@ -781,6 +842,14 @@ def model_rows(body: object) -> list[tuple[str, str]] | None:
             price = _price(pricing.get("prompt") if isinstance(pricing, dict) else None)
             notes = [str(item.get("name") or ""), price]
             name = item["id"]
+        elif isinstance(item.get("name"), str) and item["name"].startswith("models/"):
+            # Some of Google's entries list no methods at all; those serve no
+            # decisions either.
+            methods = item.get("supportedGenerationMethods")
+            if not isinstance(methods, list) or "createDecision" not in methods:
+                continue
+            notes = [str(item.get(k) or "") for k in ("displayName", "version")]
+            name = item["name"].removeprefix("models/")
         elif isinstance(item.get("name"), str):
             notes = [str(item.get(k) or "") for k in ("release_date", "description")]
             name = item["name"]
@@ -823,6 +892,61 @@ def usage_totals(bodies: list[dict]) -> dict:
     return totals
 
 
+def gemini_request(
+    model: str, state: dict, questions: dict
+) -> tuple[dict, dict[str, str]]:
+    """Translate a System One request into Gemini's Decisions API format.
+
+    Returns the payload and the map from each sent question key to the router's
+    own key. The differences the translation covers:
+
+    - the state goes in `input`, as one text block holding its JSON, so the
+      questions can still refer to `request` by key;
+    - question keys must match `[A-Za-z0-9_-]{1,64}`, which `gate::<name>` and
+      `fits::<skill>` do not, so each question is sent as `q<position>`;
+    - a noul's criteria are `true_description` and `false_description`;
+    - a choice option without a description is sent with "", not null.
+    """
+    sent: dict[str, dict] = {}
+    keys: dict[str, str] = {}
+    for position, (key, question) in enumerate(questions.items()):
+        wire_key = f"q{position}"
+        keys[wire_key] = key
+        out = {"type": question["type"], "instructions": question["instructions"]}
+        criteria = question.get("criteria")
+        if question["type"] == "noul" and criteria:
+            out["criteria"] = {
+                "true_description": criteria["true"],
+                "false_description": criteria["false"],
+            }
+        elif question["type"] != "noul" and criteria is not None:
+            out["criteria"] = {k: v or "" for k, v in criteria.items()}
+        sent[wire_key] = out
+    text = json.dumps(state, ensure_ascii=False) + "\n"
+    payload = {
+        "model": model,
+        "input": [{"type": "text", "text": text}],
+        "questions": sent,
+    }
+    return payload, keys
+
+
+def gemini_response(body: object, keys: dict[str, str]) -> object:
+    """Translate a Decisions API response back into the System One shape.
+
+    Answers return under the router's own keys, and `usage.total_input_tokens`
+    becomes `usage.input_tokens`. Gemini names no model in its response, so the
+    result reports only the model that was asked for. A body of another shape is
+    returned unchanged for the caller to reject.
+    """
+    if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
+        return body
+    answers = {keys[k]: v for k, v in body["answers"].items() if k in keys}
+    usage = body.get("usage")
+    tokens = usage.get("total_input_tokens") if isinstance(usage, dict) else None
+    return {"answers": answers, "usage": {"input_tokens": tokens}}
+
+
 class Jev:
     """A keep-alive connection to a System One endpoint, bounded by a deadline.
 
@@ -849,9 +973,18 @@ class Jev:
         )
 
     def ask(self, state: dict, questions: dict) -> dict:
-        """Send one System One request and return the parsed response body."""
-        payload = {"model": self.model, "state": state, "questions": questions}
-        body, detail = self._exchange("POST", self.endpoint(), payload)
+        """Send one System One request and return the parsed response body.
+
+        A Gemini provider gets the request in its own format, and its response
+        is translated back, so every caller sees System One answers.
+        """
+        if self.provider.wire == "gemini":
+            payload, keys = gemini_request(self.model, state, questions)
+            body, detail = self._exchange("POST", self.endpoint(), payload)
+            body = gemini_response(body, keys)
+        else:
+            payload = {"model": self.model, "state": state, "questions": questions}
+            body, detail = self._exchange("POST", self.endpoint(), payload)
         if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
             raise JevError("response has no answers", detail)
         return body
@@ -882,9 +1015,10 @@ class Jev:
         Returns the JSON body of a 200 response and the provider's message in it,
         if any. A redirect is an error, so the key reaches no host but `url`'s.
         """
-        key = os.environ.get(self.provider.key_env)
-        if not key:
-            raise JevError(f"{self.provider.key_env} is not set")
+        found = self.provider.api_key()
+        if found is None:
+            raise JevError(f"{self.provider.key_names()} is not set")
+        key = found[0]
         factory = (
             http.client.HTTPSConnection
             if url.scheme == "https"
@@ -892,7 +1026,10 @@ class Jev:
         )
         target = (url.path or "/") + (f"?{url.query}" if url.query else "")
         data = json.dumps(payload).encode() if payload is not None else None
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        headers = {
+            **self.provider.auth_headers(key),
+            "Content-Type": "application/json",
+        }
         for reused in (self.conn is not None, False):
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
@@ -926,15 +1063,29 @@ class Jev:
         return body, detail
 
 
+def choice_question(instructions: str, criteria: dict) -> dict[str, dict]:
+    """Return a `which` Choice over `criteria`, or nothing for fewer than two.
+
+    A Choice of one option has only one answer, and Gemini's Decisions API
+    rejects it; `choice_probabilities` supplies that answer instead.
+    """
+    if len(criteria) < 2:
+        return {}
+    return {
+        "which": {"type": "choice", "instructions": instructions, "criteria": criteria}
+    }
+
+
+def choice_probabilities(answers: dict, names: list[str]) -> dict[str, float]:
+    """Return the `which` probabilities, or certainty for a group of one."""
+    if "which" not in answers and len(names) < 2:
+        return dict.fromkeys(names, 1.0)
+    return {n: float(p) for n, p in answers["which"]["probabilities"].items()}
+
+
 def rank_questions(names: list[str], by_name: dict[str, dict], gate: bool) -> dict:
     """Build the first request: rank one group, optionally with the gate nouls."""
-    questions: dict[str, dict] = {
-        "which": {
-            "type": "choice",
-            "instructions": WHICH,
-            "criteria": {n: by_name[n]["desc"] or None for n in names},
-        },
-    }
+    questions = choice_question(WHICH, {n: by_name[n]["desc"] or None for n in names})
     if gate:
         for key, text in GATE_QUESTIONS.items():
             questions[f"gate::{key}"] = {"type": "noul", "instructions": text}
@@ -944,16 +1095,10 @@ def rank_questions(names: list[str], by_name: dict[str, dict], gate: bool) -> di
 
 def verify_questions(names: list[str], by_name: dict[str, dict]) -> dict:
     """Build the second request: re-read the shortlist with each skill's own text."""
-    questions: dict[str, dict] = {
-        "which": {
-            "type": "choice",
-            "instructions": RERANK,
-            "criteria": {
-                n: collapse(f"{by_name[n]['full']} — {by_name[n]['body']}")
-                for n in names
-            },
-        },
-    }
+    questions = choice_question(
+        RERANK,
+        {n: collapse(f"{by_name[n]['full']} — {by_name[n]['body']}") for n in names},
+    )
     for name in names:
         questions[f"fits::{name}"] = {
             "type": "noul",
@@ -1020,10 +1165,14 @@ def _ask_and_decide(
     errors: list[JevError] = []
 
     def rank(i: int) -> None:
+        questions = rank_questions(groups[i], by_name, i == 0)
+        if not questions:
+            # A group of one skill without the gate has nothing to ask: its
+            # skill goes to the verification request as it is.
+            answers[i] = {"answers": {}}
+            return
         try:
-            answers[i] = clients[i].ask(
-                state, rank_questions(groups[i], by_name, i == 0)
-            )
+            answers[i] = clients[i].ask(state, questions)
         except JevError as error:
             errors.append(error)
 
@@ -1054,8 +1203,9 @@ def _ask_and_decide(
     }
     per_group = SHORTLIST_SINGLE if len(groups) == 1 else SHORTLIST_PER_GROUP
     ranked: dict[str, float] = {}
-    for body in bodies:
-        probs = body["answers"]["which"]["probabilities"]
+    # Every group answered by now, so `bodies` is in the order of `groups`.
+    for body, names in zip(bodies, groups):
+        probs = choice_probabilities(body["answers"], names)
         for name in sorted(probs, key=lambda n: probs[n], reverse=True)[:per_group]:
             if name in by_name:
                 ranked[name] = float(probs[name])
@@ -1071,9 +1221,7 @@ def _ask_and_decide(
         }
     shortlist = sorted(ranked, key=lambda n: ranked[n], reverse=True)
     second = clients[0].ask(state, verify_questions(shortlist, by_name))
-    which = {
-        n: float(p) for n, p in second["answers"]["which"]["probabilities"].items()
-    }
+    which = choice_probabilities(second["answers"], shortlist)
     fits = {n: float(second["answers"][f"fits::{n}"]["noul"]) for n in shortlist}
     return {
         **result,
@@ -1201,13 +1349,23 @@ def format_result(result: dict) -> str:
 
 
 def hook_context(result: dict) -> str:
-    """Word the note the automatic mode adds to a turn."""
+    """Word the note the automatic mode adds to a turn.
+
+    The note names the model that decided: Jev on a Jev provider, otherwise the
+    model that was asked, so a Gemini decision is not reported as Jev's.
+    """
     name, pct = result["skill"], f"{result['confidence']:.0%}"
+    provider = PROVIDERS.get(str(result.get("provider")))
+    label = (
+        "Jev"
+        if provider is None or provider.jev
+        else str(result.get("requested_model") or provider.name)
+    )
     return (
-        f"<skill-router>\nJev matched this request to the skill `{name}` "
+        f"<skill-router>\n{label} matched this request to the skill `{name}` "
         f"(confidence {pct}). If it directly fits what the user asked for, load "
         f"it with the Skill tool before starting and say so in one short line: "
-        f'"Skill: {name} (Jev confidence {pct})". Ignore this if it does not '
+        f'"Skill: {name} ({label} confidence {pct})". Ignore this if it does not '
         f"fit what the user actually asked for.\n</skill-router>"
     )
 
@@ -1463,11 +1621,13 @@ def status_lines(selection: Selection) -> list[str]:
         model = resolve_model(chosen, selection.model)
     except JevError as error:
         model = str(error)
-    has_key = bool(os.environ.get(chosen.key_env))
+    found = chosen.api_key()
     return [
         f"provider: {chosen.name}",
         f"model: {model}",
-        f"api key: {'present' if has_key else 'MISSING'} ({chosen.key_env})",
+        f"api key: present ({found[1]})"
+        if found
+        else f"api key: MISSING ({chosen.key_names()})",
     ]
 
 
@@ -1480,7 +1640,7 @@ def list_models(selection: Selection, timeout_ms: int) -> str:
         selected = resolve_model(chosen, selection.model)
     except JevError as error:
         selected = str(error)
-    client = Jev(time.monotonic() + timeout_ms / 1000, chosen, DEFAULT_MODEL)
+    client = Jev(time.monotonic() + timeout_ms / 1000, chosen, chosen.default_model)
     try:
         rows = client.models()
     finally:
@@ -1504,14 +1664,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--provider",
         metavar="{" + ",".join(PROVIDERS) + "}",
-        help="who serves Jev (default: SKILL_ROUTER_PROVIDER, else the first "
-        "provider whose API key is set)",
+        help="who answers the questions (default: SKILL_ROUTER_PROVIDER, else the "
+        "first of typesafe and openrouter whose API key is set; gemini is used "
+        "only when named)",
     )
     parser.add_argument(
         "--model",
         metavar="NAME",
         help="model to ask (default: SKILL_ROUTER_<PROVIDER>_MODEL, else "
-        f"SKILL_ROUTER_MODEL, else {DEFAULT_MODEL}); `models` lists the names",
+        f"SKILL_ROUTER_MODEL for a Jev provider, else {DEFAULT_MODEL}, or "
+        f"{GEMINI_DEFAULT_MODEL} on gemini); `models` lists the names",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="install the script, build the index, report status")

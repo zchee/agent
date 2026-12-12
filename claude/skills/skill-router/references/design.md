@@ -75,16 +75,32 @@ needs.
 
 ## Limits and cost
 
-- Both requests go to one provider, TypeSafe or OpenRouter, chosen once per
-  route (`resolve_provider()`). The wire format is the same, so nothing in the
-  questions or in `decide()` depends on the provider. OpenRouter's responses
+- Both requests go to one provider, TypeSafe, OpenRouter or Gemini, chosen once
+  per route (`resolve_provider()`). TypeSafe and OpenRouter share the System
+  One wire format, and Gemini's is translated in the client (below), so nothing
+  in the questions or in `decide()` depends on the provider. OpenRouter's responses
   also carry `usage.cost`, which the result and the log report as `cost`.
 - The model is also chosen once per route (`resolve_model()`). 0.70, the gate
   thresholds and the limits below describe Jev. Another vendor's decision model
   on OpenRouter returns probabilities of its own calibration and has limits of
   its own, so its numbers mean something only after `validate` has been run
   with it. A question it refuses to answer makes the route a fallback.
-- Jev 1.14: $0.042 per million input tokens at either provider, output free
+- Gemini's Decisions API (`gemini`, model `gemini-decision-1`) asks the same
+  question types in another envelope, and `gemini_request()` and
+  `gemini_response()` translate it in the client, so `decide()` and the
+  questions are unchanged. The state goes in `input` as one text block holding
+  its JSON. Question keys must match `[A-Za-z0-9_-]{1,64}`, so `gate::<name>`
+  and `fits::<skill>` are sent as `q0`, `q1`, ... and mapped back. A noul's
+  criteria become `true_description` and `false_description`. The response names
+  no model and reports `usage.total_input_tokens`. Its limits are wider than
+  Jev's (255 options per Choice, 1,000 questions and 262,144 tokens per request),
+  so the partitioning above still fits. A Choice needs at least two options
+  there, so a group or a shortlist of one skill is sent without its `which`
+  Choice and counts as certain (`choice_question()`); a one-skill group past the
+  first, which then has nothing to ask, sends no ranking request at all. $0.10 per million input tokens on the
+  paid tier. Validated 2026-12-11 on a 182-skill directory: 9 of 10 cases, no
+  wrong load, median route 828 ms.
+- Jev 1.14: $0.042 per million input tokens at either Jev provider, output free
   (OpenRouter's listing checked 2026-12-06). A directory of 150 skills is about
   9k tokens for request 1 and 1 to 2k for request 2.
 - Through OpenRouter a full route measured 0.74 to 1.0 s where TypeSafe took

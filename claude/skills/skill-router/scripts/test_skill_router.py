@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -49,10 +50,13 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # A real key or provider choice in the caller's shell must never reach a test.
     for name in (
         "OPENROUTER_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
         "SKILL_ROUTER_PROVIDER",
         "SKILL_ROUTER_MODEL",
         "SKILL_ROUTER_TYPESAFE_MODEL",
         "SKILL_ROUTER_OPENROUTER_MODEL",
+        "SKILL_ROUTER_GEMINI_MODEL",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
@@ -122,6 +126,7 @@ def jev(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
         "responder": lambda payload: {},
         "models": (404, {"detail": "Not Found"}),
         "gets": [],
+        "get_headers": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -129,6 +134,7 @@ def jev(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
 
         def do_GET(self) -> None:  # noqa: N802 (name fixed by http.server)
             box["gets"].append((self.path, self.headers.get("Authorization")))
+            box["get_headers"].append(dict(self.headers))
             status, document = box["models"]
             body = json.dumps(document).encode()
             self.send_response(status)
@@ -215,6 +221,78 @@ def via_openrouter(answers: Responder, cost: float = 0.0000042) -> Responder:
             "model": "typesafe/jev-test",
             "answers": answers(payload),
             "usage": {"input_tokens": 100, "output_tokens": 7, "cost": cost},
+        }
+
+    return respond
+
+
+GEMINI_KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def header(headers: dict[str, str], name: str) -> str | None:
+    """Look a header up by name, ignoring case as HTTP does."""
+    return next((v for k, v in headers.items() if k.lower() == name.lower()), None)
+
+
+def via_gemini(answers: Responder, tokens: int = 50) -> Responder:
+    """Serve a System One responder as Google's Decisions API would.
+
+    The request is checked against the Decisions API's rules (question keys,
+    `input` content blocks, noul criteria names), turned back into the System
+    One questions the responder understands, and the answers are returned under
+    the keys that were sent, with Gemini's usage fields and no model name.
+    """
+    by_text = {text: f"gate::{key}" for key, text in js.GATE_QUESTIONS.items()}
+    by_text[js.NAMED_QUESTION] = "named"
+
+    def original_key(question: dict) -> str:
+        text = question["instructions"]
+        if question["type"] == "choice":
+            return "which"
+        if text in by_text:
+            return by_text[text]
+        match = re.match(r"Does the skill '([^']+)'", text)
+        assert match, f"unexpected noul: {text}"
+        return f"fits::{match.group(1)}"
+
+    def respond(payload: dict) -> tuple[int, object]:
+        if "state" in payload:
+            return 400, {
+                "error": {
+                    "message": "Unknown parameter 'state'.",
+                    "code": "invalid_request",
+                }
+            }
+        assert set(payload) == {"model", "input", "questions"}
+        assert all(block["type"] == "text" for block in payload["input"])
+        state = json.loads("".join(block["text"] for block in payload["input"]))
+        system_one: dict = {}
+        sent_keys: dict[str, str] = {}
+        for key, question in payload["questions"].items():
+            assert GEMINI_KEY_SHAPE.fullmatch(key), key
+            criteria = question.get("criteria")
+            if question["type"] == "noul" and criteria is not None:
+                assert set(criteria) == {"true_description", "false_description"}
+            if question["type"] == "choice":
+                assert isinstance(criteria, dict)
+                assert 2 <= len(criteria) <= 255, "a Choice takes 2 to 255 options"
+                assert all(1 <= len(k) <= 128 for k in criteria)
+                assert all(isinstance(v, str) for v in criteria.values())
+            mine = original_key(question)
+            sent_keys[mine] = key
+            system_one[mine] = question
+        out = answers(
+            {"model": payload["model"], "state": state, "questions": system_one}
+        )
+        assert isinstance(out, dict)
+        return 200, {
+            "answers": {sent_keys[k]: v for k, v in out.items()},
+            "usage": {
+                "total_tokens": tokens,
+                "total_input_tokens": tokens,
+                "input_tokens_by_modality": [{"modality": "text", "tokens": tokens}],
+                "total_output_tokens": 0,
+            },
         }
 
     return respond
@@ -459,7 +537,9 @@ def test_route_ranks_every_group_then_verifies_the_leaders(
     assert result["skill"] == "go-tests" and result["groups"] == 2
     assert len(jev["requests"]) == 3
     gated = [r for r in jev["requests"] if "named" in r["questions"]]
-    assert len(gated) == 1
+    # The one-skill group carries the gate only: a Choice of one has no answer
+    # to give.
+    assert len(gated) == 1 and "which" not in gated[0]["questions"]
     assert set(jev["requests"][-1]["questions"]["which"]["criteria"]) == {
         "commit",
         "go-tests",
@@ -510,6 +590,10 @@ def test_route_falls_back_without_an_api_key(
         (("TYPESAFE_API_KEY", "OPENROUTER_API_KEY"), "openrouter", None, "openrouter"),
         (("TYPESAFE_API_KEY",), " OpenRouter ", None, "openrouter"),
         (("OPENROUTER_API_KEY",), "openrouter", "typesafe", "typesafe"),
+        (("GEMINI_API_KEY",), None, None, "typesafe"),
+        (("GEMINI_API_KEY", "OPENROUTER_API_KEY"), None, None, "openrouter"),
+        (("GEMINI_API_KEY",), "Gemini", None, "gemini"),
+        ((), "typesafe", "gemini", "gemini"),
     ],
 )
 def test_resolve_provider(
@@ -585,6 +669,384 @@ def test_route_uses_the_provider_from_the_environment(
     assert jev["headers"][0]["Authorization"] == "Bearer openrouter-test-key"
 
 
+def test_route_through_gemini_sends_the_decisions_api_format(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    monkeypatch.setenv("SKILL_ROUTER_MODEL", "jev-1.14.0")
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+    request = "Review PR #482 before I merge it."
+
+    result = js.route(
+        request, js.build_index(library), 2000, selection=js.Selection("gemini")
+    )
+    js.log_decision("manual", request, result)
+
+    assert (result["decision"], result["skill"], result["provider"]) == (
+        "load",
+        "review:pr",
+        "gemini",
+    )
+    assert result["confidence"] == pytest.approx(0.91)
+    assert [r["model"] for r in jev["requests"]] == ["gemini-decision-1"] * 2, (
+        "SKILL_ROUTER_MODEL names a Jev version and must not reach Gemini"
+    )
+    assert [header(h, "x-goog-api-key") for h in jev["headers"]] == [
+        "gemini-test-key"
+    ] * 2
+    assert not any(header(h, "Authorization") for h in jev["headers"])
+    sent_state = json.loads(jev["requests"][0]["input"][0]["text"])
+    assert sent_state == {"request": request}
+    assert (result["model"], result["requested_model"], result["tokens"]) == (
+        None,
+        "gemini-decision-1",
+        100,
+    )
+    assert "cost" not in result
+    logged = json.loads((js.home_dir() / "route.jsonl").read_text().splitlines()[-1])
+    assert (logged["provider"], logged["requested_model"]) == (
+        "gemini",
+        "gemini-decision-1",
+    )
+
+
+def test_route_through_gemini_stops_after_the_gate(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    jev["responder"] = via_gemini(answers_for("review:pr", {}, action=0.05))
+
+    result = js.route(
+        "What does git rebase --onto do?",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("gemini"),
+    )
+
+    assert result["decision"] == "fallback" and len(jev["requests"]) == 1
+    assert result["reason"] == "request does not call for a skill"
+
+
+def test_route_through_gemini_reports_a_blocked_request(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    jev["responder"] = lambda payload: (
+        400,
+        {
+            "error": {
+                "code": "safety",
+                "message": "Request blocked due to safety violations "
+                "(key gemini-test-key).",
+            }
+        },
+    )
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("gemini"),
+    )
+
+    assert result["decision"] == "fallback"
+    assert result["reason"] == "jev unavailable (http 400)"
+    assert result["detail"] == (
+        "Request blocked due to safety violations (key [redacted])."
+    )
+
+
+def test_route_through_gemini_needs_a_gemini_or_google_key(
+    library: Path, jev: dict
+) -> None:
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        500,
+        selection=js.Selection("gemini"),
+    )
+
+    assert result["decision"] == "fallback" and jev["requests"] == []
+    assert result["reason"] == (
+        "jev unavailable (GEMINI_API_KEY or GOOGLE_API_KEY is not set)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("keys", "sent", "named"),
+    [
+        ({"GOOGLE_API_KEY": "google-test-key"}, "google-test-key", "GOOGLE_API_KEY"),
+        (
+            {"GEMINI_API_KEY": "gemini-test-key", "GOOGLE_API_KEY": "google-test-key"},
+            "gemini-test-key",
+            "GEMINI_API_KEY",
+        ),
+        (
+            {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "google-test-key"},
+            "google-test-key",
+            "GOOGLE_API_KEY",
+        ),
+    ],
+)
+def test_route_through_gemini_reads_gemini_api_key_then_google_api_key(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    keys: dict[str, str],
+    sent: str,
+    named: str,
+) -> None:
+    for env, value in keys.items():
+        monkeypatch.setenv(env, value)
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("gemini"),
+    )
+    js.main(["--project", str(library), "--provider", "gemini", "auto", "status"])
+
+    assert result["decision"] == "load"
+    assert [header(h, "x-goog-api-key") for h in jev["headers"]] == [sent] * 2
+    assert capsys.readouterr().out.rstrip().endswith(f"api key: present ({named})")
+
+
+def test_google_api_key_alone_does_not_select_gemini(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
+
+    assert js.resolve_provider().name == "typesafe"
+
+
+def test_gemini_request_renames_what_the_decisions_api_rejects() -> None:
+    questions = {
+        "which": {
+            "type": "choice",
+            "instructions": "Which?",
+            "criteria": {"a:b": "Does a.", "c": None},
+        },
+        "gate::acts_on_user_system": {"type": "noul", "instructions": "Acts?"},
+        "fits::" + "x" * 80: {
+            "type": "noul",
+            "instructions": "Fits?",
+            "criteria": js.FITS_CRITERIA,
+        },
+    }
+
+    payload, keys = js.gemini_request("gemini-decision-1", {"request": "r"}, questions)
+
+    assert payload["input"] == [{"type": "text", "text": '{"request": "r"}\n'}]
+    assert list(keys.values()) == list(questions)
+    assert all(GEMINI_KEY_SHAPE.fullmatch(k) for k in payload["questions"])
+    sent = list(payload["questions"].values())
+    assert sent[0]["criteria"] == {"a:b": "Does a.", "c": ""}
+    assert "criteria" not in sent[1]
+    assert sent[2]["criteria"] == {
+        "true_description": js.FITS_CRITERIA["true"],
+        "false_description": js.FITS_CRITERIA["false"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            {
+                "answers": {
+                    "q0": {"type": "noul", "noul": 0.9, "confidence": 0.9},
+                    "q9": {"type": "noul", "noul": 0.1, "confidence": 0.9},
+                },
+                "usage": {"total_input_tokens": 7, "total_output_tokens": 0},
+            },
+            {
+                "answers": {
+                    "gate::x": {"type": "noul", "noul": 0.9, "confidence": 0.9}
+                },
+                "usage": {"input_tokens": 7},
+            },
+        ),
+        (
+            {"answers": {}, "usage": "not an object"},
+            {"answers": {}, "usage": {"input_tokens": None}},
+        ),
+        ({"error": {"message": "x"}}, {"error": {"message": "x"}}),
+        (["not", "an", "object"], ["not", "an", "object"]),
+    ],
+)
+def test_gemini_response_returns_answers_under_the_router_keys(
+    body: object, expected: object
+) -> None:
+    assert js.gemini_response(body, {"q0": "gate::x"}) == expected
+
+
+def test_models_lists_the_decision_models_gemini_offers(
+    library: Path,
+    jev: dict,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    jev["models"] = (
+        200,
+        {
+            "models": [
+                {
+                    "name": "models/gemini-decision-1",
+                    "displayName": "Gemini Decision 1",
+                    "version": "gemini-decision-1",
+                    "supportedGenerationMethods": ["createDecision"],
+                },
+                {
+                    "name": "models/genie-4",
+                    "displayName": "Genie 4",
+                    "description": "Real-time audio-video generation model",
+                },
+                {
+                    "name": "models/gemini-3.8-flash",
+                    "displayName": "Gemini 3.8 Flash",
+                    "supportedGenerationMethods": ["generateContent", "countTokens"],
+                },
+            ]
+        },
+    )
+
+    js.main(["--provider", "gemini", "models"])
+
+    assert capsys.readouterr().out.splitlines() == [
+        "provider: gemini; selected model: gemini-decision-1",
+        "gemini-decision-1  Gemini Decision 1; gemini-decision-1",
+    ]
+    assert [path for path, _ in jev["gets"]] == ["/v1/models?pageSize=1000"]
+    assert header(jev["get_headers"][0], "x-goog-api-key") == "gemini-test-key"
+    assert header(jev["get_headers"][0], "Authorization") is None
+
+
+def test_auto_on_pins_gemini_and_its_default_model_is_not_jev(
+    library: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local = js.settings_files(library)["local"]
+
+    js.main(["--project", str(library), "--provider", "gemini", "auto", "on"])
+    command = json.loads(local.read_text())["hooks"]["UserPromptSubmit"][0]["hooks"][0][
+        "command"
+    ]
+    out = capsys.readouterr().out
+    js.main(["--project", str(library), "auto", "off"])
+
+    assert command.endswith("skill_router.py --provider=gemini hook")
+    assert out.rstrip().endswith(
+        "provider: gemini\nmodel: gemini-decision-1\n"
+        "api key: MISSING (GEMINI_API_KEY or GOOGLE_API_KEY)"
+    )
+
+
+def test_route_through_gemini_never_sends_a_choice_of_one(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    index = js.build_index(library)
+    index["groups"] = [["go-tests"], ["commit", "review:pr"]]
+    jev["responder"] = via_gemini(answers_for("go-tests", {"go-tests": 0.88}))
+
+    result = js.route(
+        "Write unit tests for the rate limiter.",
+        index,
+        2000,
+        selection=js.Selection("gemini"),
+    )
+
+    assert (result["decision"], result["skill"]) == ("load", "go-tests")
+    assert result["candidates"][0]["rank"] == 1.0
+    assert len(jev["requests"]) == 3
+
+
+def test_route_verifies_a_shortlist_of_one_without_a_choice(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    index = js.build_index(library)
+    index["groups"] = [["go-tests"]]
+    jev["responder"] = via_gemini(answers_for("go-tests", {"go-tests": 0.88}))
+
+    result = js.route(
+        "Write unit tests for the rate limiter.",
+        index,
+        2000,
+        selection=js.Selection("gemini"),
+    )
+
+    assert (result["decision"], result["skill"]) == ("load", "go-tests")
+    assert [[q["type"] for q in r["questions"].values()] for r in jev["requests"]] == [
+        ["noul"] * 4,
+        ["noul"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        [],
+        None,
+        "not json at all",
+        {"answers": None},
+        {"answers": {"zz": {"type": "noul", "noul": 0.5}}},
+        {"answers": {"q0": {"type": "choice"}}},
+        {"answers": {"q1": {"type": "noul", "noul": "high"}}},
+    ],
+)
+def test_route_through_gemini_falls_back_on_a_malformed_answer(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch, body: object
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    jev["responder"] = lambda payload: (200, body)
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        2000,
+        selection=js.Selection("gemini"),
+    )
+    hook_output = js.run_hook(json.dumps(event), 2000, js.Selection("gemini"))
+
+    assert result["decision"] == "fallback"
+    assert result["reason"].startswith("jev unavailable (")
+    assert hook_output == ""
+
+
+def test_hook_names_the_gemini_model_that_decided(
+    library: Path, jev: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(library))
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.83}))
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": "Review PR #482 please."}
+
+    output = json.loads(js.run_hook(json.dumps(event), 2000, js.Selection("gemini")))
+
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "gemini-decision-1 matched this request" in context
+    assert "(gemini-decision-1 confidence 83%)" in context and "Jev" not in context
+
+
+def test_choice_question_needs_two_options() -> None:
+    assert js.choice_question("Which?", {"a": None}) == {}
+    assert js.choice_probabilities({}, ["a"]) == {"a": 1.0}
+    assert js.choice_probabilities({}, []) == {}
+    assert set(js.choice_question("Which?", {"a": None, "b": ""})["which"]) == {
+        "type",
+        "instructions",
+        "criteria",
+    }
+
+
 def test_route_names_the_missing_key_of_the_chosen_provider(
     library: Path, jev: dict
 ) -> None:
@@ -627,8 +1089,8 @@ def test_route_falls_back_on_an_unknown_provider(
     ], "both hook calls reached the unknown-provider fallback"
     assert not any(js.auto_enabled(p) for p in js.settings_files(library).values())
     assert result["reason"] == (
-        "jev unavailable (unknown provider 'openruter', expected typesafe or "
-        "openrouter)"
+        "jev unavailable (unknown provider 'openruter', expected typesafe, "
+        "openrouter or gemini)"
     )
     assert js.judge({"accept": ["review:pr"]}, result) == "fail (error)"
     assert hook_output == ""
@@ -867,7 +1329,8 @@ def test_auto_status_reports_an_unknown_provider(
         .out.rstrip()
         .endswith(
             "automatic routing: OFF\n"
-            "provider: unknown provider 'openruter', expected typesafe or openrouter"
+            "provider: unknown provider 'openruter', expected typesafe, openrouter "
+            "or gemini"
         )
     )
 
@@ -1024,6 +1487,15 @@ def test_route_explain_and_validate_show_what_openrouter_charged(
             "jev-preview",
         ),
         ({}, "openrouter", "~typesafe/jev-latest", "~typesafe/jev-latest"),
+        ({}, "gemini", None, "gemini-decision-1"),
+        ({"SKILL_ROUTER_MODEL": "jev-1.14.0"}, "gemini", None, "gemini-decision-1"),
+        (
+            {"SKILL_ROUTER_MODEL": "jev-1.14.0", "SKILL_ROUTER_GEMINI_MODEL": "g-2"},
+            "gemini",
+            None,
+            "g-2",
+        ),
+        ({"SKILL_ROUTER_GEMINI_MODEL": "g-2"}, "gemini", "g-3", "g-3"),
         (
             {},
             "openrouter",
