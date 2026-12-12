@@ -166,6 +166,20 @@ When executing any multi-phase plan (phases, waves, stages, rollouts) in any pro
 - **Phase table**: every phase with a one-line description and status marker (✅ done / 🔶 in progress / ⏸ paused / 🔜 not started), plus landed commit hashes or artifacts where they exist.
 - **Wave/stage table**: when the active phase has internal waves/stages, expand it inline (between the phase rows or directly after) with lane/task composition, description, landed commits, and per-wave status.
 - Always mark the current stop point and the next action explicitly (e.g. "paused before W5; resumes on user go").
+- **When five decisions that do not block the work are waiting for the user, ask them with `AskUserQuestion`.**
+  A status report lists what waits for the user (a merge only the user names, a measurement to accept, a
+  routing choice, a document to send or drop). While such items do not block implementation, keep working
+  and keep the list in each report; when the list reaches five, stop adding to it and put the items to the
+  user as questions in that same turn.
+  - **Why:** a list repeated at the end of every report is easy to skip, so the items stay open while their
+    number grows; a question dialog gets each one answered.
+  - **How to apply:** count the items that are the user's to decide and that the work does not depend on;
+    an item that does block the work is asked at once, not counted. `AskUserQuestion` takes at most four
+    questions per call: group related items into one question (for example several merges as one
+    multi-select), or ask in consecutive calls, so that every item is covered. Each question stands on its
+    own (name the pull request, the numbers, the options and your recommendation). Do not stop the lanes
+    that are running while the dialog is open. After the answers, record them where the run keeps its
+    decisions and start the count again.
 
 ---
 
@@ -609,6 +623,20 @@ from rich.pretty import pprint
      ancestor with `overflow-x` auto/scroll/hidden/clip, written into the DOM and read back with `--dump-dom`.
      Run it on the main page and on every separately published sub-page (they embed their own CSS). Remove the
      body clip in the measured copy so real overflow is visible.
+
+### Wizards (scripts that walk a human through a procedure)
+
+- **Every wizard can show its messages in Japanese, selected by a flag.** This applies to any interactive script that
+  walks the user through manual steps, including those built with the `wizard` skill.
+  - Accept `--ja`, `--lang ja` and the environment variable `WIZARD_LANG=ja`, plus `--en`. Make English the default,
+    print usage on `--help`, and exit 2 on an unknown argument.
+  - Translate every message the stages print: say/step/note/warn lines, confirm and pause prompts, stage titles,
+    and the "still to do" entries.
+  - Keep in English the labels whose output the user pastes back, such as plan summary keys. Pasted output then
+    reads the same in both languages.
+  - Do not edit the template's library section to translate its own few words.
+- **Check the Japanese path once before handing the wizard over.** Run it with `--ja` and stdin closed (`</dev/null`),
+  so every confirm answers no and nothing irreversible runs.
 
 ### Remote hosts
 
