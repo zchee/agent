@@ -17,6 +17,7 @@ plugins/install-counts-cache.json
 plugins/marketplaces/
 plugins/oh-my-claudecode/
 plugins/plugin-catalog-cache.json
+plugins/plugin-directory-cache-v2.json
 plugins/store/
 plugins/synced/
 projects/
