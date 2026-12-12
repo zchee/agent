@@ -1,10 +1,10 @@
 ---
-name: codex-marketplace-to-claude-code
+name: openai-marketplace-to-claude-code
 description: Generate a Claude Code .claude-plugin/marketplace.json from a Codex .agents/plugins/marketplace.json, pulling per-entry metadata from each plugin's .codex-plugin/plugin.json and categories from the official Claude Code marketplace.
 when_to_use: Use when a plugin repository must publish the same plugins to the other agent's marketplace, or after its source manifest changed.
 ---
 
-# Codex marketplace → Claude Code marketplace
+# OpenAI plugin marketplace → Claude Code marketplace
 
 A Codex marketplace manifest is metadata-poor: each entry carries only `name`,
 `source`, `policy`, and a title-case `category`. A Claude Code entry needs
@@ -16,7 +16,7 @@ marketplace, and `generate.py` beside this file performs the join.
 ## Run
 
 ```bash
-~/.claude/skills/codex-marketplace-to-claude-code/generate.py --repo <repo>
+~/.claude/skills/openai-marketplace-to-claude-code/generate.py --repo <repo>
 ```
 
 It is a `uv run --script` file: the shebang resolves `meteorjson` and `jsonschema`
