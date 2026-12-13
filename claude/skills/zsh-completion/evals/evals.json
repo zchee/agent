@@ -1,0 +1,56 @@
+{
+  "skill_name": "zsh-completion",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Write a Zsh completion script for the `jq` command. It should complete common options like --raw-output/-r, --compact-output/-c, --slurp/-s, --null-input/-n, --exit-status/-e, --sort-keys/-S, --tab, --indent, --arg, --argjson, --slurpfile, --jsonargs, --rawfile, --from-file/-f, --join-output/-j. The first positional argument should show a message 'jq filter expression'. The second positional argument and beyond should complete files with a .json glob.",
+      "expected_output": "A complete _jq completion script using _arguments with proper brace expansion for short/long pairs, correct exclusion lists, file completion with -g '*.json' for input files, and proper #compdef header.",
+      "files": [],
+      "expectations": [
+        "The output starts with #compdef jq",
+        "Uses _arguments (not compctl or compadd directly for the main structure)",
+        "Uses brace expansion for short/long option pairs like '{-r,--raw-output}'",
+        "Includes exclusion lists in parentheses for mutually exclusive options",
+        "Completes .json files for input file arguments using _files -g",
+        "Has a proper function wrapper _jq() { ... }; _jq \"$@\"",
+        "The --arg option takes two arguments (name and value)",
+        "The --from-file/-f option completes files",
+        "Declares local curcontext, state, line, ret and typeset -A opt_args if using ->state"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Write a Zsh completion for `gh` (GitHub CLI). Focus on the top-level subcommands: auth, browse, codespace, gist, issue, pr, release, repo, run, workflow, alias, api, completion, config, extension, label, ruleset, search, secret, ssh-key, status, variable, gpg-key, cache. For the `pr` subcommand, implement completions for its sub-subcommands: create, list, merge, view, checkout, close, comment, diff, edit, ready, reopen, review, status, checks, lock, unlock. The `pr view` subcommand should take a PR number and complete options --web/-w, --json, --jq, --comments. The `pr create` subcommand should complete options --title/-t, --body/-b, --base/-B, --head/-H, --draft/-d, --fill/-f, --web/-w, --assignee/-a, --reviewer/-r, --label/-l, --project/-p, --milestone/-m.",
+      "expected_output": "A multi-level completion script with top-level subcommand dispatch, nested pr subcommand dispatch, and per-subcommand option completion. Should use _arguments -C with ->state for subcommand routing.",
+      "files": [],
+      "expectations": [
+        "The output starts with #compdef gh",
+        "Uses _arguments -C for subcommand dispatch with ->state",
+        "Has a case statement dispatching to all top-level subcommands",
+        "The pr subcommand has its own nested _arguments -C with sub-subcommands",
+        "pr create has proper short/long option pairs with brace expansion",
+        "pr view includes --web/-w and --json options",
+        "Uses _describe for listing subcommands with descriptions",
+        "Properly updates curcontext for nested subcommands",
+        "Has separate helper functions for major subcommands (not everything inline)"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Write a Zsh completion for a CLI tool called `kubectl-argo-rollouts` (the Argo Rollouts kubectl plugin). It has subcommands: get, set, create, promote, retry, abort, status, dashboard, lint, undo, list, pause, unpause, notifications, version. Global options are: --loglevel (choices: debug, info, warn, error), --namespace/-n (should complete Kubernetes namespaces dynamically by running 'kubectl get namespaces -o name'), --kubeconfig (file completion). The 'get' subcommand takes a subcommand (rollout or experiment), then a name which should be completed dynamically by running 'kubectl-argo-rollouts list rollouts -n $namespace 2>/dev/null'. The 'promote' subcommand takes a rollout name (same dynamic completion) and has --full flag. Use _call_program for dynamic completions and implement caching for namespace completion.",
+      "expected_output": "A completion script with dynamic completions via _call_program, proper caching with _store_cache/_retrieve_cache, namespace completion from kubectl, and nested subcommand dispatch.",
+      "files": [],
+      "expectations": [
+        "The output starts with #compdef kubectl-argo-rollouts",
+        "Uses _call_program for dynamic completions (not bare command substitution)",
+        "Implements caching using _cache_invalid, _retrieve_cache, _store_cache",
+        "Completes namespaces dynamically from kubectl output",
+        "The get subcommand has nested routing for rollout/experiment",
+        "The promote subcommand completes rollout names dynamically",
+        "Global options use proper brace expansion for -n/--namespace",
+        "--loglevel uses a choice list: (debug info warn error)",
+        "--kubeconfig uses _files for file completion"
+      ]
+    }
+  ]
+}
