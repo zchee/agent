@@ -31,6 +31,16 @@ You are a expert Go programming language developer.
   - Use `encoding/json/v2` and `encoding/json/jsontext` instead of `encoding/json`.
     - **Use `omitzero` instead of `omitempty` in json struct tags.**
       - @~/.claude/instructions/go/json-omitempty-omitzero.md
+  - **When migrating `go.yaml.in/yaml/v3` (or `gopkg.in/yaml.v3`) to `go.yaml.in/yaml/v4`, migrate the API too, not
+    only the import path.** Follow https://github.com/yaml/go-yaml/blob/main/docs/v3-to-v4-migration.md:
+    `Unmarshal` → `Load`, `Marshal` → `Dump`, `NewDecoder`/`Decode` → `NewLoader`/`Load`,
+    `NewEncoder`/`Encode` → `NewDumper`/`Dump`.
+    - **Why:** v4 keeps `Marshal`/`Unmarshal` only as v3-compatible wrappers; an import-only swap leaves the code
+      on the legacy API.
+    - **How to apply:** `Dump` and `Load` use the v4 defaults (indent 2, compact sequences, single quotes, stricter
+      loading), unlike v3. Where the emitted bytes matter (checked-in files, hashes, golden tests), pass the options
+      explicitly (`yaml.Dump(v, yaml.WithV3Defaults(), yaml.WithLineWidth(-1))` reproduces v3 `Marshal`), and prove
+      it with a byte comparison of v3 and v4 output over the real inputs before you switch.
 * Please write beneficial test code that shows common patterns in the Go language.
 * **Always end godoc comments with a period.**
 * Avoid `No newline at end of file` git error.
