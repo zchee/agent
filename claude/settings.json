@@ -7,16 +7,17 @@
     "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
     "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1",
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "50",
     "CLAUDE_CODE_SCROLL_SPEED": "2",
     "CLAUDE_CODE_SHELL": "/opt/homebrew/bin/bash",
+    "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "256",
     "OMC_ANTIGRAVITY_TIMEOUT_MS": "1500000",
     "OMC_ASK_ANTIGRAVITY_MODEL": "gemini-4-carbon-high",
+    "OMC_CONTEXT_GUARD_THRESHOLD": "90",
     "OMC_GIT_GUARDRAILS": "0",
     "OMC_JEV": "all:active",
     "OMC_PLUGIN_ROOT": "/Users/zchee/src/github.com/Yeachan-Heo/oh-my-claudecode",
     "OMC_READ_BUDGET": "off",
-    "SKILL_ROUTER_MODEL": "jev-latest",
-    "SKILL_ROUTER_PROVIDER": "typesafe",
     "TRACE_TO_LANGSMITH": "false"
   },
   "includeCoAuthoredBy": true,
@@ -112,12 +113,15 @@
     "command": "sh ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud-cache.sh ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hud/omc-hud.mjs"
   },
   "enabledPlugins": {
+    "1password@anthropic-plugin-directory": true,
     "clangd-lsp@claude-plugins-official": true,
     "claude-md-management@claude-plugins-official": true,
+    "claude-security@claude-plugins-official": true,
     "datadog@claude-plugins-official": false,
     "gopls-lsp@claude-plugins-official": true,
     "lua-lsp@claude-plugins-official": true,
     "mattpocock-skills@claude-plugins-official": true,
+    "op-secrets@anthropic-plugin-directory": false,
     "plugin-dev@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": true,
     "rust-analyzer-lsp@claude-plugins-official": true,
@@ -133,13 +137,11 @@
     "codspeed@codspeed-plugin-marketplace": true,
     "context7@context7-marketplace": true,
     "decision-compaction@claude-code-mods": true,
-    "gateway-switch@claude-code-mods": true,
     "google-agents-cli@google-agents-cli": false,
     "image-view@claude-image-view": true,
     "langsmith-tracing@langsmith-claude-code-plugins": false,
-    "lapdog@lapdog": false,
+    "lapdog@lapdog": true,
     "mcp-gemini-google-search@mcp-gemini-google-search": true,
-    "model-gateway@eigenwise-toolshed": true,
     "modern-go-guidelines@goland-claude-marketplace": true,
     "oh-my-claudecode@omc": true,
     "pubsub-channel@zchee-mcp-servers": true,
@@ -147,13 +149,12 @@
     "typesafe@typesafe-ai": true,
     "terminal-mac@terminal-mac": true,
     "demolab@demolab": true,
-    "claude-security@claude-plugins-official": true,
     "codemender-security@codemender-security": true,
     "ui-ux-pro-max@ui-ux-pro-max-skill": true,
     "agent-browser@agent-browser": true,
-    "1password@anthropic-plugin-directory": true,
-    "op-secrets@anthropic-plugin-directory": false,
-    "understand-anything@understand-anything": true
+    "understand-anything@understand-anything": true,
+    "model-gateway@claude-model-gateway": true,
+    "gateway-switch@claude-model-gateway": true
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
@@ -202,12 +203,6 @@
       "source": {
         "source": "directory",
         "path": "/Users/zchee/src/github.com/google/agents-cli"
-      }
-    },
-    "eigenwise-toolshed": {
-      "source": {
-        "source": "directory",
-        "path": "/Users/zchee/src/github.com/Eigenwise/eigenwise-toolshed"
       }
     },
     "lapdog": {
@@ -305,9 +300,15 @@
         "source": "github",
         "repo": "Egonex-AI/Understand-Anything"
       }
+    },
+    "claude-model-gateway": {
+      "source": {
+        "source": "directory",
+        "path": "/Users/zchee/go/src/github.com/zchee/claude-model-gateway"
+      }
     }
   },
-  "outputStyle": "Proactive",
+  "outputStyle": "Explanatory",
   "viewMode": "verbose",
   "feedbackSurveyRate": 0,
   "spinnerTipsEnabled": true,
@@ -319,55 +320,80 @@
       "effortLevel": "high"
     },
     "claude-mythos-5-2": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
     },
     "claude-fable-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
     },
     "claude-fable-5-1": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
     },
     "claude-fable-5-2": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
     },
     "claude-opus-4-8": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-opus-5-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-sonnet-5-5": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-sol": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-sol-fast": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-sol-ultrafast": {
-      "effortLevel": "high"
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-astra": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-astra-fast": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gpt-6.2-astra-ultrafast": {
-      "effortLevel": "high"
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 800000
+    },
+    "claude-gpt-6.3-astra": {
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
+    },
+    "claude-gpt-6.3-astra-fast": {
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gemini-4-neon": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "claude-gemini-4-carbon": {
-      "effortLevel": "high"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "grok-4.7": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     },
     "grok-4.7-fast": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high",
+      "autoCompactWindow": 800000
     }
   },
   "autoCompactWindow": 900000,
@@ -391,11 +417,12 @@
     },
     "decision-compaction@claude-code-mods": {
       "options": {
-        "provider": "google",
-        "model": "",
+        "provider": "vertex",
+        "model": "gemini-decision-exp2",
         "providerDecision": false,
-        "compactAtPercent": 90,
-        "cloudflareAccountId": "118381651cf9583bfd5de3b2c0452024"
+        "compactAtPercent": 85,
+        "cloudflareAccountId": "118381651cf9583bfd5de3b2c0452024",
+        "vertexProject": "gaudiy-ai"
       }
     },
     "claude-security@claude-plugins-official": {
@@ -408,7 +435,13 @@
         "GEMINI_MODEL": "gemini-4-carbon",
         "GOOGLE_GENAI_USE_VERTEXAI": "true",
         "GEMINI_ENABLE_URL_CONTEXT": "true",
-        "GEMINI_ENABLE_CODE_EXECUTION": "true"
+        "GEMINI_ENABLE_CODE_EXECUTION": "true",
+        "GEMINI_SERVICE_TIER": "priority"
+      }
+    },
+    "cc-plugin-easel@builtin": {
+      "options": {
+        "autoCharts": true
       }
     }
   },
@@ -426,6 +459,7 @@
     }
   ],
   "prefersReducedMotion": false,
+  "timeFormat": "12-hour",
   "autoMemoryEnabled": true,
   "autoDreamEnabled": true,
   "showThinkingSummaries": true,
