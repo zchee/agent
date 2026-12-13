@@ -123,9 +123,10 @@ needs.
 - Through OpenRouter a full route measured 0.74 to 1.0 s where TypeSafe took
   0.42 to 0.46 s (2026-12-06, six and five routes).
 - Typical latency is 0.1 to 0.3 s per request, and request 2 reuses request 1's
-  connection. The whole route is cut off at `SKILL_ROUTER_TIMEOUT_MS`; a failed
-  request is not retried, so a slow or failing API costs at most that deadline
-  and then the normal selection runs.
+  connection. The whole route is cut off at `SKILL_ROUTER_TIMEOUT_MS` (by
+  default 2000 ms, or 4000 ms on Vertex AI, whose first route after an idle
+  spell measured 2.7 s); a failed request is not retried, so a slow or failing
+  API costs at most that deadline and then the normal selection runs.
 - Token counts are estimated as UTF-8 bytes / 3, on the safe side of the limit.
 
 ## Changing things safely

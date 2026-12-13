@@ -298,10 +298,12 @@ Differences that are visible to you:
   from the same machine took 417 to 455 ms at TypeSafe (five routes) and 742 to
   1,017 ms through OpenRouter (six routes), both inside the default 2000 ms
   deadline. Through Gemini a full route took 828 ms median and 951 ms at most
-  (ten validation routes, 2026-12-11). A Vertex route has not been measured; it
-  adds the token fetch, which took 370 to 379 ms for `gcloud auth
-  print-access-token` on 2026-12-12 (macOS, two runs) and counts against the
-  same deadline.
+  (ten validation routes, 2026-12-11). Through Vertex AI a route took 0.8 to
+  1.7 s when the previous one was a few minutes old, the `gcloud auth
+  print-access-token` fetch (about 0.3 s) included; the first route after
+  about 20 idle minutes took 2.7 s (token 0.6 s, first request 1.7 s), and
+  every such route had fallen back at a 2000 ms deadline (2026-12-14, macOS).
+  Vertex AI therefore defaults to a 4000 ms deadline.
 - **Model name in the answer.** The Decisions API's response names no model, on
   Gemini and on Vertex AI, so `route --explain` prints only the name that was
   asked for.
@@ -467,7 +469,7 @@ Global options, placed before the command:
 | Option | Meaning |
 |---|---|
 | `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR`, else the current directory. |
-| `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 2000. |
+| `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 4000 on Vertex AI and 2000 elsewhere. |
 | `--provider NAME` | `typesafe`, `openrouter`, `gemini` or `vertex`. Default: see [Providers](#providers). |
 | `--model NAME` | Model to ask. Default: see [Models](#models). |
 
@@ -620,7 +622,7 @@ missing script.
 | `SKILL_ROUTER_VERTEX_ACCESS_TOKEN` | the output of `gcloud auth print-access-token` | Google Cloud OAuth access token for Vertex AI, sent as `Authorization: Bearer`. Read at call time; never printed or logged. It expires after about an hour. |
 | `SKILL_ROUTER_VERTEX_PROJECT` | `GOOGLE_CLOUD_PROJECT` | Project ID or number allowlisted for the Decisions API preview, put in the Vertex AI endpoint. Neither variable selects Vertex AI. |
 | `SKILL_ROUTER_PROVIDER` | the first of `typesafe` and `openrouter` whose key is set | `typesafe`, `openrouter`, `gemini` or `vertex`. See [Providers](#providers). |
-| `SKILL_ROUTER_TIMEOUT_MS` | `2000` | Deadline for a whole route, both requests included. Past it the result is a fallback. |
+| `SKILL_ROUTER_TIMEOUT_MS` | `4000` on Vertex AI, `2000` elsewhere | Deadline for a whole route, both requests and the Vertex AI token fetch included. Past it the result is a fallback. It applies to every provider, so keep it under the hook's 5 s timeout. |
 | `SKILL_ROUTER_TYPESAFE_MODEL` | — | Model to ask at TypeSafe, for example `jev-1.14.0`. See [Models](#models). |
 | `SKILL_ROUTER_OPENROUTER_MODEL` | — | Model to ask at OpenRouter, for example `jev-1.14`. |
 | `SKILL_ROUTER_GEMINI_MODEL` | `gemini-decision-1` | Model to ask at Gemini. |

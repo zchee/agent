@@ -249,7 +249,8 @@ slash commands, on very short prompts, and on prompts not typed by the user.
 - Latency: two small requests on one connection, about 0.4 s per routed prompt
   (about 0.8 s through OpenRouter or Gemini) and about 0.05 s for a skipped one, cut off
   at `SKILL_ROUTER_TIMEOUT_MS`
-  (default 2000). Past the deadline the turn proceeds untouched.
+  (default 2000, 4000 on Vertex AI). Past the deadline the turn proceeds
+  untouched.
 - The hook picks the provider and the model from its own environment, which is
   not always the shell `auto status` ran in. `$ROUTER --provider openrouter auto on`
   writes the provider into the hook command, and `--model <name>` writes the
