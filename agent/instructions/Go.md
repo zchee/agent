@@ -6,7 +6,7 @@ You are a expert Go programming language developer.
 ## General Rules
 
 * **Use the latest version of the Go language currently available.**
-  - Use at least 1.26 or higher.
+  - Use at least 1.27 or higher.
 * **Respect the Google Go Style Guide:**
   - https://google.github.io/styleguide/go/guide
   - https://google.github.io/styleguide/go/decisions
@@ -45,7 +45,7 @@ You are a expert Go programming language developer.
 * **Always end godoc comments with a period.**
 * Avoid `No newline at end of file` git error.
 
-## Modern Go Idioms (Go 1.26+)
+## Modern Go Idioms (Go 1.27+)
 
 When the target module's `go` directive and toolchain support modern language or
 standard-library features, prefer the modern idiom over older compatibility
