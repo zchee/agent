@@ -54,6 +54,11 @@ REQUEST_CHARS = 4000
 SHORTLIST_SINGLE = 3
 SHORTLIST_PER_GROUP = 2
 DEFAULT_TIMEOUT_MS = 2000
+# Vertex AI's first route after about 20 idle minutes took 2.7 s on 2026-12-14
+# (token 0.6 s, first request 1.7 s), where warm routes took 0.8 to 1.7 s; at
+# the shared 2 s deadline every such route fell back. The budget still has to
+# fit, with interpreter start-up, inside HOOK_TIMEOUT_SECONDS.
+VERTEX_TIMEOUT_MS = 4000
 DEFAULT_MODEL = "jev-latest"
 GEMINI_DEFAULT_MODEL = "gemini-decision-1"
 VERTEX_DEFAULT_MODEL = "gemini-decision-exp2"
@@ -262,6 +267,9 @@ class Provider:
     project_envs: tuple[str, ...] = ()
     # (name, note) pairs `models` prints instead of asking the provider.
     static_models: tuple[tuple[str, str], ...] = ()
+    # Deadline of a whole route when neither --timeout-ms nor
+    # SKILL_ROUTER_TIMEOUT_MS names one.
+    timeout_ms: int = DEFAULT_TIMEOUT_MS
 
     @property
     def key_envs(self) -> tuple[str, ...]:
@@ -487,6 +495,7 @@ PROVIDERS: dict[str, Provider] = {
                 (VERTEX_DEFAULT_MODEL, "Gemini Decision 2 (preview)"),
                 ("gemini-decision-exp", "Gemini Decision 1 (preview)"),
             ),
+            timeout_ms=VERTEX_TIMEOUT_MS,
         ),
     )
 }
@@ -1441,11 +1450,14 @@ def _unavailable(error: JevError) -> dict:
 def route(
     request: str,
     index: dict,
-    timeout_ms: int,
+    timeout_ms: int | None,
     use_gate: bool = True,
     selection: Selection | None = None,
 ) -> dict:
-    """Route one request; any failure or overrun becomes a fallback result."""
+    """Route one request; any failure or overrun becomes a fallback result.
+
+    `timeout_ms` None takes the chosen provider's own deadline.
+    """
     started = time.monotonic()
     selection = selection or Selection()
     try:
@@ -1456,6 +1468,8 @@ def route(
         model = resolve_model(chosen, selection.model)
     except JevError as error:
         return {**_unavailable(error), "provider": chosen.name, "ms": 0}
+    if timeout_ms is None:
+        timeout_ms = chosen.timeout_ms
     deadline = started + timeout_ms / 1000
     box: dict = {}
 
@@ -1561,7 +1575,7 @@ def hook_context(result: dict) -> str:
 
 
 def run_hook(
-    stdin_text: str, timeout_ms: int, selection: Selection | None = None
+    stdin_text: str, timeout_ms: int | None, selection: Selection | None = None
 ) -> str:
     """Handle one UserPromptSubmit event; return the JSON to print, or ''."""
     try:
@@ -1864,10 +1878,13 @@ def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = argparse.ArgumentParser(prog="skill_router.py", description=__doc__)
     parser.add_argument("--project", help="workspace directory (default: current)")
+    env_timeout = os.environ.get("SKILL_ROUTER_TIMEOUT_MS")
     parser.add_argument(
         "--timeout-ms",
         type=int,
-        default=int(os.environ.get("SKILL_ROUTER_TIMEOUT_MS") or DEFAULT_TIMEOUT_MS),
+        default=int(env_timeout) if env_timeout else None,
+        help="deadline for one route (default: SKILL_ROUTER_TIMEOUT_MS, else "
+        f"{VERTEX_TIMEOUT_MS} on vertex and {DEFAULT_TIMEOUT_MS} elsewhere)",
     )
     parser.add_argument(
         "--provider",
@@ -1977,7 +1994,7 @@ def main(argv: list[str] | None = None) -> int:
         print(validation_report(cases, results, index))
     elif args.command == "models":
         try:
-            print(list_models(selection, max(args.timeout_ms, MODELS_TIMEOUT_MS)))
+            print(list_models(selection, max(args.timeout_ms or 0, MODELS_TIMEOUT_MS)))
         except JevError as error:
             detail = f": {error.detail}" if error.detail else ""
             raise SystemExit(f"cannot list models ({error}){detail}") from error

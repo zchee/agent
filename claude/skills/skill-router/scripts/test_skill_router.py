@@ -10,6 +10,7 @@ No request leaves the machine and no API key is read.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -53,6 +54,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "SKILL_ROUTER_PROVIDER",
+        "SKILL_ROUTER_TIMEOUT_MS",
         "SKILL_ROUTER_MODEL",
         "SKILL_ROUTER_TYPESAFE_MODEL",
         "SKILL_ROUTER_OPENROUTER_MODEL",
@@ -1381,6 +1383,90 @@ def test_route_through_vertex_kills_a_slow_gcloud_with_its_children(
 
     assert result["reason"] == "jev unavailable (timeout)"
     assert gone("sleep 7.32")
+
+
+def test_route_through_vertex_waits_out_a_cold_start_by_default(
+    library: Path,
+    jev: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    gcloud: Callable[[str], Path],
+) -> None:
+    # A first route after an idle spell took 2.7 s; the shared 2 s deadline
+    # turned every one of them into a fallback.
+    gcloud("/bin/sleep 2.5\necho ya29.cold-token")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_PROJECT", "my-project-1")
+    jev["responder"] = via_gemini(answers_for("review:pr", {"review:pr": 0.91}))
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        None,
+        selection=js.Selection("vertex"),
+    )
+
+    assert (result["decision"], result["skill"]) == ("load", "review:pr")
+    assert result["ms"] >= 2500
+
+
+def test_route_without_a_deadline_takes_the_providers_own(
+    library: Path, monkeypatch: pytest.MonkeyPatch, gcloud: Callable[[str], Path]
+) -> None:
+    gcloud("/bin/sleep 5\necho too-late")
+    monkeypatch.setenv("SKILL_ROUTER_VERTEX_PROJECT", "my-project-1")
+    monkeypatch.setitem(
+        js.PROVIDERS,
+        "vertex",
+        dataclasses.replace(js.PROVIDERS["vertex"], timeout_ms=300),
+    )
+
+    result = js.route(
+        "Review PR #482 before I merge it.",
+        js.build_index(library),
+        None,
+        selection=js.Selection("vertex"),
+    )
+
+    assert result["reason"] == "jev unavailable (timeout)"
+    assert result["ms"] < 1500
+
+
+@pytest.mark.parametrize("name", list(js.PROVIDERS))
+def test_every_provider_deadline_fits_inside_the_hook_timeout(name: str) -> None:
+    # Claude Code kills a hook that overruns, and then no decision is logged;
+    # the margin covers interpreter start-up and loading the index.
+    assert js.PROVIDERS[name].timeout_ms + 500 <= js.HOOK_TIMEOUT_SECONDS * 1000
+
+
+@pytest.mark.parametrize(
+    ("argv", "environ", "expected"),
+    [
+        ([], None, None),
+        ([], "3500", 3500),
+        (["--timeout-ms", "900"], "3500", 900),
+    ],
+)
+def test_route_command_passes_the_deadline_it_was_given(
+    library: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    environ: str | None,
+    expected: int | None,
+) -> None:
+    if environ is not None:
+        monkeypatch.setenv("SKILL_ROUTER_TIMEOUT_MS", environ)
+    else:
+        monkeypatch.delenv("SKILL_ROUTER_TIMEOUT_MS", raising=False)
+    seen: list[int | None] = []
+
+    def fake_route(request: str, index: dict, timeout_ms: int | None, **_: object):
+        seen.append(timeout_ms)
+        return {"decision": "fallback", "skill": None, "reason": "stub", "ms": 0}
+
+    monkeypatch.setattr(js, "route", fake_route)
+
+    js.main(["--project", str(library), *argv, "route", "Review PR #482 please."])
+
+    assert seen == [expected]
 
 
 @pytest.mark.parametrize(
