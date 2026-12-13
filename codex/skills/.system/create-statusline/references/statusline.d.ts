@@ -14,13 +14,16 @@ export type ApprovalPolicy = "untrusted" | "on-request" | "granular" | "never";
 
 export type ApprovalReviewer = "user" | "auto-review";
 
+export type BadgeChildren = [string] | [BadgeIcon] | [BadgeIcon, string] | [string, BadgeIcon];
+
 export type BadgeColor = "secondary" | "info" | "success" | "warning" | "danger";
+
+export type BadgeIcon = { "type": "icon" } & IconNode;
 
 export type BadgeProps = { color?: BadgeColor, };
 
 /**
  * A box defaults to a column when direction is omitted.
- * Horizontal boxes group adjacent strings even without justify. Use separate elements for a gap.
  */
 export type BoxProps = DirectedBox | BoxColumnProps & { direction?: never };
 
@@ -43,7 +46,7 @@ export type DirectedBox = { "direction": "row" } & RowProps | { "direction": "co
 
 export type DisplayMode = "standard" | "raw";
 
-export type Element = { "type": "text", props?: TextProps, children: Array<Element | null>, } | { "type": "link", props: LinkProps, children: Array<Element | null>, } | { "type": "row", props: RowProps, children: Array<Element | null>, } | { "type": "spacer", children?: [], } | { "type": "badge", props?: BadgeProps, children: [string], } | { "type": "box", props: BoxProps, children: Array<Element | null>, } | { "type": "col", props: ColProps, children: Array<Element | null>, } | { "type": "bold", children: Array<Element | null>, } | { "type": "italic", children: Array<Element | null>, } | { "type": "underline", children: Array<Element | null>, } | { "type": "code", children: Array<Element | null>, } | string;
+export type Element = { "type": "text", props?: TextProps, children: Array<Element | null>, } | { "type": "link", props: LinkProps, children: Array<Element | null>, } | { "type": "row", props: RowProps, children: Array<Element | null>, } | { "type": "list", props?: ListProps, children: Array<Element>, } | { "type": "list-item", children: Array<Element | null>, } | { "type": "spacer", children?: [], } | { "type": "icon" } & IconNode | { "type": "badge", props?: BadgeProps, children: BadgeChildren, } | { "type": "box", props: BoxProps, children: Array<Element | null>, } | { "type": "col", props: ColProps, children: Array<Element | null>, } | { "type": "bold", children: Array<Element | null>, } | { "type": "italic", children: Array<Element | null>, } | { "type": "underline", children: Array<Element | null>, } | { "type": "code", children: Array<Element | null>, } | string;
 
 export type FileSystem = { "type": "restricted" } | { "type": "unrestricted" };
 
@@ -52,12 +55,26 @@ export type FileSystem = { "type": "restricted" } | { "type": "unrestricted" };
  */
 export type HexRgb = `#${string}`;
 
+export type IconName = "check" | "x" | "error" | "warning" | "info" | "clock" | "circle" | "empty-circle" | "circle-dashed" | "arrow-up" | "arrow-down" | "arrow-left" | "arrow-right" | "timer" | "branch" | "code";
+
+export type IconNode = { props: IconProps, children?: [], };
+
+export type IconProps = { name: IconName,
+/**
+ * Terminal icons always align with surrounding text.
+ */
+inline?: boolean, };
+
 /**
  * An absolute HTTP(S) URL without control characters, at most 8 KiB in UTF-8.
  */
 export type LinkHref = string;
 
 export type LinkProps = { href: LinkHref, title?: string | null, };
+
+export type ListMarker = "bullet" | "number" | "none";
+
+export type ListProps = { marker?: ListMarker, };
 
 export type Model = { access_program?: "standard" | "daybreak_blue" | "daybreak_red", display_name: string, id?: string, provider: string, reasoning_level?: string, service_tier?: string, service_tier_display_name?: string, };
 
@@ -69,15 +86,18 @@ export type RowJustify = "start" | "center" | "end" | "between";
 
 /**
  * A root row receives the available footer width. A row inside another row takes up to its content width.
- * An explicit `justify` groups adjacent bare strings into one item. Use separate `text` or `row`
- * elements to position fields independently. Rows with a direct spacer also group adjacent strings. Other rows with omitted
- * `justify` keep gaps between authored children.
+ * Adjacent strings form one item. Use separate elements for independently spaced fields.
  */
 export type RowProps = {
 /**
- * Horizontal spacing in terminal columns, expressed as a non-negative JavaScript-safe integer.
+ * Columns between items and blank rows between wrapped lines, as a non-negative
+ * JavaScript-safe integer. Wrapping within one item adds no gap.
  */
-gap: number, background?: Color | null, wrap?: RowWrap,
+gap: number,
+/**
+ * Override the blank rows between wrapped lines. Set to zero for compact wrapping.
+ */
+rowGap?: number, background?: Color | null, wrap?: RowWrap,
 /**
  * Position each line's items at the `start`, `center`, or `end`.
  * `between` distributes spare columns across the gaps between children.
@@ -99,7 +119,6 @@ export type TextProps = { color?: Color | null, weight?: TextWeight | null, ital
 preserveWhitespace?: boolean,
 /**
  * Clamp this text block after wrapping. Must be a positive safe integer.
- * If support is unknown for app.cli_version, return a literal string for the entire tree.
  */
 maxLines?: number, };
 
@@ -128,7 +147,10 @@ export type LinkElement = Extract<Element, { type: "link" }>;
 export type RowElement = Extract<Element, { type: "row" }>;
 export type ColElement = Extract<Element, { type: "col" }>;
 export type BoxElement = Extract<Element, { type: "box" }>;
+export type ListElement = Extract<Element, { type: "list" }>;
+export type ListItemElement = Extract<Element, { type: "list-item" }>;
 export type BadgeElement = Extract<Element, { type: "badge" }>;
+export type IconElement = Extract<Element, { type: "icon" }>;
 export type SpacerElement = Extract<Element, { type: "spacer" }>;
 export type CodeElement = Extract<Element, { type: "code" }>;
 type BoxColumnProps = ColProps & { [K in Exclude<keyof RowProps, keyof ColProps>]?: never };
