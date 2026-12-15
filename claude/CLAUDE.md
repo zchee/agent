@@ -669,8 +669,8 @@ from rich.pretty import pprint
 
 ## Claude Code plugin install path
 
-- **Installed Claude Code plugins live under `~/.claude/plugins/cache/`** (Claude Code's default plugin root;
-  `CLAUDE_CODE_PLUGIN_CACHE_DIR` is no longer set), laid out as `<marketplace>/<plugin>/<version>/` with the
+- **Installed Claude Code plugins live under `~/.claude/plugins/cache/`** (Claude Code's default plugin root),
+  laid out as `<marketplace>/<plugin>/<version>/` with the
   plugin's `skills/`, `agents/` and `hooks/` inside (for example
   `~/.claude/plugins/cache/understand-anything/understand-anything/2.9.8/skills/understand/SKILL.md`). Read a
   plugin's skill, agent or hook definition from there. `installed_plugins.json` beside `cache/` names the version
@@ -678,5 +678,5 @@ from rich.pretty import pprint
   "Read from:" is loaded from that local checkout, not from `cache/`.
   - `~/.claude/plugins/cache/`, `marketplaces/` and `data/` are gitignored in this repository; keep them so, since
     they hold tens of thousands of files.
-  - `$XDG_DATA_HOME/claude-agent-plugins` (the plugin root until 2026-12-12) is now a symlink to
-    `~/.claude/plugins`, kept for processes started before the merge.
+  - `$XDG_DATA_HOME/claude-agent-plugins` is a symlink to `~/.claude/plugins`, kept because
+    `installed_plugins.json`, `known_marketplaces.json` and long-running processes still use that path.
