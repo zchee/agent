@@ -486,10 +486,8 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 
 - Web search: Use the `mcp-gemini-google-search` MCP server, not the built-in `WebSearch` tool.
 - Library/API docs: Use `context7` MCP server for detailed library and API information.
-- You are operating in an environment where `ast-grep` is installed.
-  For any code search that requires understanding of syntax or code structure, you should default to using `ast-grep --lang [language] -p '<pattern>'`.
-  Adjust the `--lang` flag as needed for the specific programming language.
-  Use a text search (`rg`) when the target is a literal string, prose or configuration rather than code structure.
+- Code search: use `ast-grep --lang <language> -p '<pattern>'` when the match depends on syntax or code
+  structure, and `rg` when the target is a literal string, prose or configuration.
 
 ## Tools
 
