@@ -144,14 +144,14 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
     the commit. Standard public identifiers (RFC numbers, CVE/GHSA IDs, algorithm names such as ES256, issue and PR numbers) are not
     plan markers.
 
----
-
-## Error Handling
-
-- **Fail fast** for critical configuration.
-- **Log and continue** for optional features.
-- **Graceful degradation** when external services are unavailable.
-- Surface user-friendly messages.
+<!-- --- -->
+<!---->
+<!-- ## Error Handling -->
+<!---->
+<!-- - **Fail fast** for critical configuration. -->
+<!-- - **Log and continue** for optional features. -->
+<!-- - **Graceful degradation** when external services are unavailable. -->
+<!-- - Surface user-friendly messages. -->
 
 <!-- --- -->
 <!---->
