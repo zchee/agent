@@ -42,6 +42,7 @@ hud/
 # fastest claude custom hooks source written in C
 !hooks/src/
 
+.claude.json
 .last-cleanup
 .last-update-result.json
 .omc-config.default.json
