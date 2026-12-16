@@ -1,5 +1,4 @@
 contrib/keep.txt
-contrib/skills/document_deliverables/SKILL.md
 keep.txt
 plugins/swarm/README.md
 plugins/swarm/assets/logo.svg
@@ -28,6 +27,7 @@ skills/antigravity_guide/SKILL.md
 skills/antigravity_guide/references/app.md
 skills/antigravity_guide/references/cli.md
 skills/antigravity_guide/references/ide.md
+skills/antigravity_guide/references/plans-and-billing.md
 skills/antigravity_guide/references/sdk.md
 skills/automation/SKILL.md
 skills/automation/references/verifying_delivery.md
