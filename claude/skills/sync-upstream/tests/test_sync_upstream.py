@@ -423,6 +423,13 @@ def test_resolve_warns_about_stray_copies_and_no_extra(fork: Repo) -> None:
     assert snap["LAST_CARRIED"] == snap["LOCAL_BASE"] and snap["EXTRA"] == ""
 
 
+def test_resolve_names_the_recipe_even_when_it_refuses(fork: Repo) -> None:
+    assert (SKILL_DIR / "recipes" / "oh-my-claudecode.md").is_file()
+    fork.git("remote", "set-url", "origin", "https://example.invalid/Yeachan-Heo/oh-my-claudecode.git")
+    proc = fork.resolve(check=False)
+    assert proc.returncode == 1 and "recipes/oh-my-claudecode.md" in proc.stderr
+
+
 def test_resolve_reports_spec_and_writes_snapshot(fork: Repo) -> None:
     proc = fork.resolve("--base=origin/dev", "--extra", "origin/main")
     snap = fork.snapshot()
