@@ -316,30 +316,7 @@
   "alwaysThinkingEnabled": true,
   "effortLevel": "high",
   "modelSettings": {
-    "claude-mythos-5-1": {
-      "effortLevel": "high"
-    },
-    "claude-mythos-5-2": {
-      "effortLevel": "high",
-      "autoCompactWindow": 1000000
-    },
-    "claude-fable-5": {
-      "effortLevel": "high",
-      "autoCompactWindow": 1000000
-    },
-    "claude-fable-5-1": {
-      "effortLevel": "high",
-      "autoCompactWindow": 1000000
-    },
-    "claude-fable-5-2": {
-      "effortLevel": "high",
-      "autoCompactWindow": 1000000
-    },
     "claude-opus-4-8": {
-      "effortLevel": "high",
-      "autoCompactWindow": 800000
-    },
-    "claude-opus-5-5": {
       "effortLevel": "high",
       "autoCompactWindow": 800000
     },
@@ -347,53 +324,106 @@
       "effortLevel": "high",
       "autoCompactWindow": 800000
     },
+    "claude-opus-5-5": {
+      "effortLevel": "high",
+      "autoCompactWindow": 900000
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
+    },
+    "claude-mythos-5-2": {
+      "effortLevel": "high",
+      "autoCompactWindow": 1000000
+    },
+    "claude-gpt-6.1-terra": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gpt-6.1-terra-fast": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
     "claude-gpt-6.2-sol": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 828000
     },
     "claude-gpt-6.2-sol-fast": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 828000
     },
     "claude-gpt-6.2-sol-ultrafast": {
       "effortLevel": "xhigh",
-      "autoCompactWindow": 800000
-    },
-    "claude-gpt-6.2-astra": {
-      "effortLevel": "high",
-      "autoCompactWindow": 800000
-    },
-    "claude-gpt-6.2-astra-fast": {
-      "effortLevel": "high",
-      "autoCompactWindow": 800000
-    },
-    "claude-gpt-6.2-astra-ultrafast": {
-      "effortLevel": "xhigh",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 828000
     },
     "claude-gpt-6.3-astra": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 828000
     },
     "claude-gpt-6.3-astra-fast": {
       "effortLevel": "high",
       "autoCompactWindow": 800000
     },
+    "claude-gpt-daybreak-blue-latest": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gpt-daybreak-blue-latest-fast": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gemini-3.8-flash-cyber": {
+      "effortLevel": "high",
+      "autoCompactWindow": 900000
+    },
+    "claude-gemini-4-hydrogen": {
+      "autoCompactWindow": 900000
+    },
     "claude-gemini-4-neon": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 900000
     },
     "claude-gemini-4-carbon": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 900000
     },
-    "grok-4.7": {
+    "claude-grok-4.7": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 450000
     },
-    "grok-4.7-fast": {
+    "claude-grok-4.7-fast": {
       "effortLevel": "high",
-      "autoCompactWindow": 800000
+      "autoCompactWindow": 450000
+    },
+    "claude-muse-wonder-full-1.0": {
+      "autoCompactWindow": 900000
+    },
+    "claude-muse-wonder-1.0": {
+      "autoCompactWindow": 900000
+    },
+    "claude-muse-spark-1.3": {
+      "autoCompactWindow": 900000
+    },
+    "claude-opencode-go/glm-5.3": {
+      "autoCompactWindow": 900000
+    },
+    "claude-opencode-go/glm-5.3-flash": {
+      "autoCompactWindow": 900000
+    },
+    "claude-opencode-go/glm-5.4": {
+      "autoCompactWindow": 900000
+    },
+    "claude-opencode-go/kimi-k3": {
+      "autoCompactWindow": 900000
+    },
+    "claude-opencode-go/qwen3.8-max": {
+      "autoCompactWindow": 180000
+    },
+    "claude-opencode-go/deepseek-v4-pro": {
+      "autoCompactWindow": 180000
+    },
+    "claude-opencode-go/gpt-6-luna": {
+      "autoCompactWindow": 180000
     }
   },
   "autoCompactWindow": 900000,
@@ -420,9 +450,7 @@
         "provider": "vertex",
         "model": "gemini-decision-exp2",
         "providerDecision": false,
-        "compactAtPercent": 85,
-        "cloudflareAccountId": "118381651cf9583bfd5de3b2c0452024",
-        "vertexProject": "gaudiy-ai"
+        "compactAtPercent": 75
       }
     },
     "claude-security@claude-plugins-official": {
