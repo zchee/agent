@@ -642,14 +642,15 @@ from rich.pretty import pprint
 
 ### Remote hosts
 
-- **`ssh debian-13-trixie.gaudiy-platform` gives a Linux/amd64 environment.** Use it for Linux/amd64 builds, tests and
+- **With Tailscale on, `ssh zchee@debian-13-trixie` gives a Linux/amd64 environment** (Tailscale SSH on the gau-sdlc
+  tailnet). Use it for Linux/amd64 builds, tests and
   measurements (the second machine of a perf ledger next to the local macOS arm64). Facts measured on 2026-09-24
   (session `date` output): Debian 13 trixie, kernel 6.12 cloud-amd64, Intel Xeon Platinum 8481C (44 vCPU, AVX2,
   AVX-512F/BW/VL), 172 GB RAM, glibc 2.41, `perf` and `valgrind` installed, `/tmp` is an 87 GB tmpfs.
   - Go, gofumpt, golangci-lint and the codspeed CLI were **not** installed there on that date. Put throwaway
     toolchains under `/tmp` (tmpfs, gone on reboot) unless the user asks for a permanent install; keep
     `GOPATH`/`GOMODCACHE`/`GOCACHE` under the same `/tmp` tree.
-  - Non-interactive use: `ssh -o BatchMode=yes -o ConnectTimeout=15 debian-13-trixie.gaudiy-platform '<cmd>'`;
+  - Non-interactive use: `ssh -o BatchMode=yes -o ConnectTimeout=15 zchee@debian-13-trixie '<cmd>'`;
     copy a tree with a `tar` pipe (`tar -C <dir> -cf - <tree> | ssh ... 'tar -C /tmp/<dst> -xf -'`).
 
 ---
