@@ -653,6 +653,24 @@ from rich.pretty import pprint
   - Non-interactive use: `ssh -o BatchMode=yes -o ConnectTimeout=15 zchee@debian-13-trixie '<cmd>'`;
     copy a tree with a `tar` pipe (`tar -C <dir> -cf - <tree> | ssh ... 'tar -C /tmp/<dst> -xf -'`).
 
+### Git over SSH: the 1Password agent
+
+- **SSH to github.com (and every host) authenticates through 1Password's SSH agent, not `$SSH_AUTH_SOCK`.**
+  `~/.ssh/config` `Host *` sets `IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"`,
+  and `IdentityAgent` overrides the environment variable. `$SSH_AUTH_SOCK` names the empty launchd agent, so a bare
+  `ssh-add -l` printing "The agent has no identities" says nothing about whether a push will work.
+  - **Never ask the user to run `ssh-add`.** It loads the key into the agent git does not use. Just push; the push
+    of 2026-12-17 went through with no `ssh-add` (key `~/.ssh/zchee.id_ed25519` was in the 1Password agent).
+  - **To check before or after a failure:** `ssh -G github.com | grep -E '^(identityagent|identityfile) '`, then
+    `SSH_AUTH_SOCK=<that socket> ssh-add -l` and compare with `ssh-keygen -lf <identityfile>.pub`. A real SSH failure
+    most likely means 1Password is locked, not running, or waiting for the user to approve the key's use.
+- **Never work around a failing SSH push by changing transport on your own.** Never edit `~/.ssh`, a remote URL or
+  git config. Ask the user each time before pushing over HTTPS; a past "this time only" approval does not carry over.
+  - HTTPS limit measured 2026-12-11: a session-launched `git push` over HTTPS of a branch that changes
+    `.github/workflows/` was refused ("Personal Access Token ... without `workflow` scope") even though the `gh`
+    OAuth token has that scope; the credential that reaches GitHub was not found. Such a branch needs SSH, or the
+    user pushes it from their own terminal. Do not keep probing credentials.
+
 ---
 
 ## Claude Code source of truth: `claude-code-reverse-new`
