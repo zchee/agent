@@ -823,10 +823,9 @@ not a benchmark.
 - **Token counts are estimated** as UTF-8 bytes / 3, on the safe side of the
   API limits.
 - **No retries.** A failed request is a fallback, by design.
-- **Jev and Gemini were measured.** The thresholds were set for Jev; Gemini was
-  checked with the ten validation cases only. Vertex AI (`gemini-decision-exp2`)
-  was checked against a local server only: no route has reached Vertex AI from
-  this script yet. Other vendors' models on
+- **Jev and Gemini were measured.** The thresholds were set for Jev; Gemini
+  and Vertex AI were checked with the ten validation cases only. Other vendors'
+  models on
   OpenRouter were checked for format compatibility only.
 - **OpenRouter was checked with one library.** A directory that fits one ranking
   request (about 9k tokens) works. The split into parallel groups and the
