@@ -85,7 +85,7 @@ needs.
   on OpenRouter returns probabilities of its own calibration and has limits of
   its own, so its numbers mean something only after `validate` has been run
   with it. A question it refuses to answer makes the route a fallback.
-- Gemini's Decisions API (`gemini`, model `gemini-decision-1`) asks the same
+- Gemini's Decisions API (`gemini`, model `gemini-decision-2`) asks the same
   question types in another envelope, and `gemini_request()` and
   `gemini_response()` translate it in the client, so `decide()` and the
   questions are unchanged. The state goes in `input` as one text block holding
@@ -98,10 +98,11 @@ needs.
   there, so a group or a shortlist of one skill is sent without its `which`
   Choice and counts as certain (`choice_question()`); a one-skill group past the
   first, which then has nothing to ask, sends no ranking request at all.
-  $0.10 per million input tokens on the paid tier. Validated 2026-12-11 on a
-  182-skill directory: 9 of 10 cases, no
-  wrong load, median route 828 ms.
-- Vertex AI (`vertex`, model `gemini-decision-exp2`) serves the same Decisions
+  `gemini-decision-1`: $0.10 per million input tokens on the paid tier.
+  Validated on the same directory: `gemini-decision-1` on 2026-12-11, 9 of 10
+  cases, median route 828 ms; `gemini-decision-2` on 2026-12-18, 10 of 10,
+  median route 963 ms; neither made a wrong load.
+- Vertex AI (`vertex`, model `gemini-decision-2`) serves the same Decisions
   API schema, so it uses the same translation. What differs is the transport:
   the endpoint carries the project (`Provider.url()`, which refuses anything that
   is not a project ID or number), and the credential is an OAuth access token,
@@ -114,9 +115,10 @@ needs.
   an `https` `googleapis.com` host, since the token is the account's
   `cloud-platform` credential, not a key for one service. Nothing caches it, so the
   fetch (about 0.37 s) is paid on every route. The router reads no `confidence`
-  field, so the new `confidence` on `score` questions in `gemini-decision-exp2`
-  does not reach `decide()`; its noul and choice probabilities still differ from
-  Gemini Decision 1's, so 0.70 is unvalidated there.
+  field, so the new `confidence` on `score` questions in Gemini Decision 2
+  does not reach `decide()`. Its noul and choice probabilities differ from
+  Gemini Decision 1's; 0.70 held on the ten validation cases on 2026-12-18
+  (10 of 10, median route 1,576 ms).
 - Jev 1.14: $0.042 per million input tokens at either Jev provider, output free
   (OpenRouter's listing checked 2026-12-06). A directory of 150 skills is about
   9k tokens for request 1 and 1 to 2k for request 2.

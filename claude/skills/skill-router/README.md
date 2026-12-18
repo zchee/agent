@@ -17,8 +17,8 @@ several plausible ones, and none when nothing fits.
 - **Fails open.** A Jev error, a timeout or a missing API key yields a
   `fallback` result and the normal skill selection runs.
 - **Four providers.** Jev is called at TypeSafe or through OpenRouter, and
-  Google's `gemini-decision-1` through the Gemini Decisions API or
-  `gemini-decision-exp2` through the Decisions API preview on Vertex AI, with
+  Google's `gemini-decision-2` through the Gemini Decisions API or through
+  the Decisions API preview on Vertex AI, with
   the same questions and the same decision.
 - **No dependencies.** Python 3.9+ standard library only.
 
@@ -197,18 +197,21 @@ the same request and returns the same response
 The router sends the same two requests to either one.
 
 Google's [Decisions API](https://aistudio.google.com/docs/decisions-api) serves
-a decision model of its own, `gemini-decision-1`, through the Generative
-Language API. It asks the same `choice` and `noul` questions and returns the
-same answers, in a different envelope, which the script translates in both
-directions (see `references/design.md`).
+decision models of its own, `gemini-decision-2` (the default here) and
+`gemini-decision-1`, through the Generative Language API. They ask the same
+`choice` and `noul` questions and return the same answers, in a different
+envelope, which the script translates in both directions (see
+`references/design.md`).
 
 Google Cloud serves the same Decisions API on Vertex AI as an allowlisted
-preview, with the same request and response schema and two models of its own:
-`gemini-decision-exp2` (Gemini Decision 2, the default here) and
-`gemini-decision-exp` (Gemini Decision 1). It is reached through the `global`
-location of one project, with a Google Cloud OAuth access token instead of an
-API key. The Generative Language API does not serve either model: its list held
-only `gemini-decision-1` on 2026-12-12.
+preview, with the same request and response schema. It accepts
+`gemini-decision-2` (the default here) and the earlier preview IDs
+`gemini-decision-exp2` (Gemini Decision 2) and `gemini-decision-exp` (Gemini
+Decision 1); all three answered a route on 2026-12-18. It is reached through
+the `global` location of one project, with a Google Cloud OAuth access token
+instead of an API key. The Generative Language API does not serve the two
+preview IDs: its list held `gemini-decision-1` and `gemini-decision-2` on
+2026-12-18.
 
 | Provider | API key | Endpoint | Billed by |
 |---|---|---|---|
@@ -290,10 +293,11 @@ usage error and the command exits with status 2.
 Differences that are visible to you:
 
 - **Model names.** The two Jev providers spell a pinned version differently,
-  OpenRouter serves more models, Gemini serves `gemini-decision-1` and Vertex
-  AI serves `gemini-decision-exp2` and `gemini-decision-exp`, not Jev. A model
-  name sent to the wrong one of the two Google APIs is an `http 4xx` fallback on
-  every route. See [Models](#models).
+  OpenRouter serves more models, Gemini serves `gemini-decision-2` and
+  `gemini-decision-1`, and Vertex AI serves `gemini-decision-2`,
+  `gemini-decision-exp2` and `gemini-decision-exp`, not Jev. A model name the
+  chosen Google API does not serve (`gemini-decision-1` on Vertex AI, a `-exp`
+  ID on Gemini) is an `http 4xx` fallback on every route. See [Models](#models).
 - **Latency.** OpenRouter is one more hop. On 2026-12-06 the same request
   from the same machine took 417 to 455 ms at TypeSafe (five routes) and 742 to
   1,017 ms through OpenRouter (six routes), both inside the default 2000 ms
@@ -324,10 +328,10 @@ Differences that are visible to you:
 ## Models
 
 TypeSafe and OpenRouter default to the alias `jev-latest`, which moves with
-releases. Gemini defaults to `gemini-decision-1`, the only decision model its
-list held on 2026-12-11. Vertex AI defaults to `gemini-decision-exp2`; set
-`SKILL_ROUTER_VERTEX_MODEL=gemini-decision-exp` to compare it with Gemini
-Decision 1 on the same project.
+releases. Gemini and Vertex AI default to `gemini-decision-2`, the newest
+decision model on both on 2026-12-18. To compare it with Gemini Decision 1, set
+`SKILL_ROUTER_GEMINI_MODEL=gemini-decision-1` or
+`SKILL_ROUTER_VERTEX_MODEL=gemini-decision-exp`.
 List the names a provider accepts:
 
 ```bash
@@ -363,16 +367,18 @@ its Decisions APIs serves, with the price per million input tokens; Gemini's
 from `GET /v1beta/models`, limited to the models that serve `createDecision`:
 
 ```
-provider: gemini; selected model: gemini-decision-1
+provider: gemini; selected model: gemini-decision-2
 gemini-decision-1  Gemini Decision 1; gemini-decision-1
+gemini-decision-2  Gemini Decision 2; gemini-decision-2
 ```
 
 Vertex AI documents no model list for the preview, so `--provider vertex models`
-prints the two IDs from Google's guide without a request, and needs neither a
+prints the three IDs it accepts without a request, and needs neither a
 project nor a token:
 
 ```
-provider: vertex; selected model: gemini-decision-exp2
+provider: vertex; selected model: gemini-decision-2
+gemini-decision-2     Gemini Decision 2
 gemini-decision-exp   Gemini Decision 1 (preview)
 gemini-decision-exp2  Gemini Decision 2 (preview)
 ```
@@ -392,8 +398,7 @@ The model is chosen in this order:
    `SKILL_ROUTER_VERTEX_MODEL`;
 3. `SKILL_ROUTER_MODEL`, which applies to the two Jev providers only: it names
    a Jev version, which Gemini and Vertex AI would reject on every route;
-4. the provider's default, `jev-latest`, `gemini-decision-1` or
-   `gemini-decision-exp2`.
+4. the provider's default, `jev-latest` or `gemini-decision-2`.
 
 The name is sent as written, without surrounding whitespace. An empty variable
 counts as not set; an empty `--model` is a usage error, except in a hook
@@ -433,15 +438,16 @@ What to know before choosing:
 - **The thresholds are Jev's.** The 0.70 load threshold, the gate thresholds
   and the option and token limits were set for Jev. Another model's
   probabilities are calibrated differently, so run `validate` with it before
-  relying on it. TypeSafe accepts Jev models only. `gemini-decision-1` passed 9
-  of 10 validation cases with no wrong load (see
-  [Measured behaviour](#measured-behaviour)). `gemini-decision-exp2` has not
-  been validated: Google's guide says its probabilities differ from Gemini
-  Decision 1's for every question type and that thresholds do not carry over
-  between the two, and the model behind the ID can change during the preview.
-  Run `validate` with it on your own directory before relying on it:
+  relying on it. TypeSafe accepts Jev models only. `gemini-decision-2` passed
+  10 of 10 validation cases through both Gemini and Vertex AI, and
+  `gemini-decision-1` passed 9 of 10, each with no wrong load (see
+  [Measured behaviour](#measured-behaviour)). Google's guide says Gemini
+  Decision 2's probabilities differ from Gemini Decision 1's for every question
+  type and that thresholds do not carry over between the two, and the model
+  behind a preview ID can change during the preview. Run `validate` on your own
+  directory before relying on either:
   `SKILL_ROUTER_VERTEX_PROJECT=my-allowlisted-project python3 ~/.claude/skill-router/skill_router.py --provider vertex validate`.
-  The router reads no `confidence` field, so the new way `gemini-decision-exp2`
+  The router reads no `confidence` field, so the new way Gemini Decision 2
   computes `confidence` on `score` questions does not affect it directly.
 - **Another vendor's model sends your data to that vendor.** See
   [Privacy and cost](#privacy-and-cost).
@@ -625,8 +631,8 @@ missing script.
 | `SKILL_ROUTER_TIMEOUT_MS` | `4000` on Vertex AI, `2000` elsewhere | Deadline for a whole route, both requests and the Vertex AI token fetch included. Past it the result is a fallback. It applies to every provider, so keep it under the hook's 5 s timeout. |
 | `SKILL_ROUTER_TYPESAFE_MODEL` | — | Model to ask at TypeSafe, for example `jev-1.14.0`. See [Models](#models). |
 | `SKILL_ROUTER_OPENROUTER_MODEL` | — | Model to ask at OpenRouter, for example `jev-1.14`. |
-| `SKILL_ROUTER_GEMINI_MODEL` | `gemini-decision-1` | Model to ask at Gemini. |
-| `SKILL_ROUTER_VERTEX_MODEL` | `gemini-decision-exp2` | Model to ask at Vertex AI: `gemini-decision-exp2` or `gemini-decision-exp`. |
+| `SKILL_ROUTER_GEMINI_MODEL` | `gemini-decision-2` | Model to ask at Gemini: `gemini-decision-2` or `gemini-decision-1`. |
+| `SKILL_ROUTER_VERTEX_MODEL` | `gemini-decision-2` | Model to ask at Vertex AI: `gemini-decision-2`, `gemini-decision-exp2` or `gemini-decision-exp`. |
 | `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set; Gemini and Vertex AI ignore it. The default alias moves with releases; pin a version if you depend on exact scores. |
 | `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | Endpoint that replaces the chosen provider's own, in that provider's format, whole (for Vertex AI, the project is then not read). Used by the tests to point at a local server. |
 | `SKILL_ROUTER_HOME` | see [State directory](#state-directory) | Where state is kept. |
@@ -734,7 +740,8 @@ With `gemini`, Google receives the request and the directory, and the call is
 billed to the Google Cloud project that owns the key. Google's
 [pricing page](https://aistudio.google.com/docs/pricing) lists
 `gemini-decision-1` at $0.10 per million input tokens on the paid tier and free
-of charge on the free tier, and states that free-tier content is used to improve
+of charge on the free tier (check it for `gemini-decision-2`, the default), and
+states that free-tier content is used to improve
 Google's products and paid-tier content is not. Know which tier the key's
 project is on before turning automatic mode on with it.
 
@@ -790,6 +797,16 @@ not a benchmark.
   reached 0.49 against the 0.70 threshold. The refactoring case passed at 0.72,
   close enough to the threshold to flip between runs. A full route took 828 ms
   median and 951 ms at most; the ten routes used 87,765 input tokens.
+
+- **`gemini-decision-2` through Gemini and Vertex AI** (2026-12-18, one
+  ranking request): both gave 10 passes, 0 wrong loads and 0 misses, with the
+  same confidences case by case. The Go feature-implementation case that
+  `gemini-decision-1` missed loaded at 0.85; the refactoring case fell back at
+  0.41. Through Gemini a route took 963 ms median and 1,410 ms at most. Through
+  Vertex AI, at the default 4,000 ms deadline, 1,576 ms median and 1,777 ms at
+  most; an earlier run whose first route was cold took 4,131 ms on that route,
+  which would have fallen back at the default deadline. Each run used 89,915
+  input tokens.
 
 ## Limitations
 

@@ -20,7 +20,7 @@ edit files or write code, and here it is asked nothing else. All decisions
 script needs only the standard library and one API key in the environment:
 `TYPESAFE_API_KEY` to call TypeSafe, `OPENROUTER_API_KEY` to call Jev through
 OpenRouter, or `GEMINI_API_KEY` (else `GOOGLE_API_KEY`) to call Google's decision model
-`gemini-decision-1`; Google's `gemini-decision-exp2` on Vertex AI needs a project
+`gemini-decision-2`; the same model on Google's Vertex AI needs a project
 and a gcloud login instead (see "Choosing the provider"). Never print or read any
 of the keys or tokens yourself; the script reads them.
 
@@ -61,9 +61,10 @@ for the full result.
 
 Jev is served by TypeSafe and, in the same request and response format, by
 OpenRouter. Google's Decisions API (Generative Language API) serves its own
-decision model, `gemini-decision-1`, which answers the same question types in a
-different envelope; the script translates both ways. Google Cloud serves the same
-Decisions API on Vertex AI as an allowlisted preview with `gemini-decision-exp2`
+decision models, `gemini-decision-2` and `gemini-decision-1`, which answer the
+same question types in a different envelope; the script translates both ways.
+Google Cloud serves the same Decisions API on Vertex AI as an allowlisted preview
+with `gemini-decision-2` and the earlier preview IDs `gemini-decision-exp2`
 (Gemini Decision 2) and `gemini-decision-exp`. The questions, the thresholds and
 the decision are the same on all four; the endpoint, the credential, the bill
 and, for Gemini and Vertex AI, the model differ.
@@ -94,12 +95,12 @@ and, for Gemini and Vertex AI, the model differ.
   on `PATH`, the route falls back and says which. `SKILL_ROUTER_ENDPOINT` is
   refused for Vertex AI unless it is a loopback address or an `https`
   `googleapis.com` host, so the Google token cannot reach another vendor.
-- The 70% threshold and the gate were set for Jev. `gemini-decision-1` passed 9
-  of 10 validation cases on 2026-12-11 with no wrong load; run `$ROUTER --provider
-  gemini validate` on the user's own directory before relying on it.
-  `gemini-decision-exp2` has not been validated, and Google says thresholds do
-  not carry over from Gemini Decision 1; run `$ROUTER --provider vertex validate`
-  before relying on it.
+- The 70% threshold and the gate were set for Jev. `gemini-decision-2` passed 10
+  of 10 validation cases on 2026-12-18 through both Gemini and Vertex AI, and
+  `gemini-decision-1` passed 9 of 10 on 2026-12-11, each with no wrong load; run
+  `$ROUTER --provider gemini validate` (or `--provider vertex`) on the user's own
+  directory before relying on it. Google says thresholds do not carry over from
+  Gemini Decision 1, so validate again after switching between the two.
 - `auto status` and `setup` print the provider this environment selects and
   whether its key is present. `route --explain` prints the provider and the
   model that answered and, on OpenRouter, what the call cost.
@@ -108,13 +109,13 @@ and, for Gemini and Vertex AI, the model differ.
 
 ## Choosing the model
 
-TypeSafe and OpenRouter default to the alias `jev-latest`; Gemini defaults to
-`gemini-decision-1`; Vertex AI defaults to `gemini-decision-exp2`. `$ROUTER models`
+TypeSafe and OpenRouter default to the alias `jev-latest`; Gemini and Vertex AI
+default to `gemini-decision-2`. `$ROUTER models`
 lists the models the selected provider
 publishes; `$ROUTER --provider openrouter models` lists another provider's.
 TypeSafe's list can hold its aliases only; it accepts the versioned names too.
 Gemini's list holds only the models that serve `createDecision`. Vertex AI
-documents no list, so `models` prints the two preview IDs without a request.
+documents no list, so `models` prints the three IDs it serves without a request.
 
 - `$ROUTER --model <name> <command>` names the model for one command (the option
   goes before the command). In the environment, `SKILL_ROUTER_TYPESAFE_MODEL`,
@@ -135,9 +136,9 @@ documents no list, so `models` prints the two preview IDs without a request.
 - `auto status` prints the model this environment selects. `route --explain`
   prints the model that answered and, when it differs, the name that was asked
   for; Gemini names no answering model, so only the requested name is printed.
-  The hook's note and the one-line announcement name `gemini-decision-1` (or the
-  model asked for) on Gemini, `gemini-decision-exp2` (or the model asked for) on
-  Vertex AI, and say "Jev" on TypeSafe and OpenRouter, whichever
+  The hook's note and the one-line announcement name `gemini-decision-2` (or the
+  model asked for) on Gemini and Vertex AI, and say "Jev" on TypeSafe and
+  OpenRouter, whichever
   model answered there; name the model yourself when an OpenRouter route used a
   model that is not Jev.
 

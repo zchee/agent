@@ -694,7 +694,7 @@ def test_route_through_gemini_sends_the_decisions_api_format(
         "gemini",
     )
     assert result["confidence"] == pytest.approx(0.91)
-    assert [r["model"] for r in jev["requests"]] == ["gemini-decision-1"] * 2, (
+    assert [r["model"] for r in jev["requests"]] == ["gemini-decision-2"] * 2, (
         "SKILL_ROUTER_MODEL names a Jev version and must not reach Gemini"
     )
     assert [header(h, "x-goog-api-key") for h in jev["headers"]] == [
@@ -705,14 +705,14 @@ def test_route_through_gemini_sends_the_decisions_api_format(
     assert sent_state == {"request": request}
     assert (result["model"], result["requested_model"], result["tokens"]) == (
         None,
-        "gemini-decision-1",
+        "gemini-decision-2",
         100,
     )
     assert "cost" not in result
     logged = json.loads((js.home_dir() / "route.jsonl").read_text().splitlines()[-1])
     assert (logged["provider"], logged["requested_model"]) == (
         "gemini",
-        "gemini-decision-1",
+        "gemini-decision-2",
     )
 
 
@@ -908,6 +908,12 @@ def test_models_lists_the_decision_models_gemini_offers(
                     "supportedGenerationMethods": ["createDecision"],
                 },
                 {
+                    "name": "models/gemini-decision-2",
+                    "displayName": "Gemini Decision 2",
+                    "version": "gemini-decision-2",
+                    "supportedGenerationMethods": ["createDecision"],
+                },
+                {
                     "name": "models/genie-4",
                     "displayName": "Genie 4",
                     "description": "Real-time audio-video generation model",
@@ -924,8 +930,9 @@ def test_models_lists_the_decision_models_gemini_offers(
     js.main(["--provider", "gemini", "models"])
 
     assert capsys.readouterr().out.splitlines() == [
-        "provider: gemini; selected model: gemini-decision-1",
+        "provider: gemini; selected model: gemini-decision-2",
         "gemini-decision-1  Gemini Decision 1; gemini-decision-1",
+        "gemini-decision-2  Gemini Decision 2; gemini-decision-2",
     ]
     assert [path for path, _ in jev["gets"]] == ["/v1/models?pageSize=1000"]
     assert header(jev["get_headers"][0], "x-goog-api-key") == "gemini-test-key"
@@ -946,7 +953,7 @@ def test_auto_on_pins_gemini_and_its_default_model_is_not_jev(
 
     assert command.endswith("skill_router.py --provider=gemini hook")
     assert out.rstrip().endswith(
-        "provider: gemini\nmodel: gemini-decision-1\n"
+        "provider: gemini\nmodel: gemini-decision-2\n"
         "api key: MISSING (GEMINI_API_KEY or GOOGLE_API_KEY)"
     )
 
@@ -1038,8 +1045,8 @@ def test_hook_names_the_gemini_model_that_decided(
     output = json.loads(js.run_hook(json.dumps(event), 2000, js.Selection("gemini")))
 
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert "gemini-decision-1 matched this request" in context
-    assert "(gemini-decision-1 confidence 83%)" in context and "Jev" not in context
+    assert "gemini-decision-2 matched this request" in context
+    assert "(gemini-decision-2 confidence 83%)" in context and "Jev" not in context
 
 
 @pytest.fixture
@@ -1095,10 +1102,10 @@ def test_route_through_vertex_fetches_one_gcloud_token_per_route(
         "Bearer ya29.fake-vertex-token"
     ] * 3
     assert not any(header(h, "x-goog-api-key") for h in jev["headers"])
-    assert {r["model"] for r in jev["requests"]} == {"gemini-decision-exp2"}, (
+    assert {r["model"] for r in jev["requests"]} == {"gemini-decision-2"}, (
         "neither a Jev version nor the Gemini API's model name may reach Vertex"
     )
-    assert result["requested_model"] == "gemini-decision-exp2"
+    assert result["requested_model"] == "gemini-decision-2"
     log = (js.home_dir() / "route.jsonl").read_text()
     assert "ya29" not in log
 
@@ -1277,7 +1284,7 @@ def test_vertex_is_used_only_when_named(
     assert js.resolve_provider(" Vertex ").name == "vertex"
 
 
-def test_models_lists_the_vertex_preview_models_without_a_request(
+def test_models_lists_the_vertex_models_without_a_request(
     env: Path,
     jev: dict,
     capsys: pytest.CaptureFixture[str],
@@ -1288,7 +1295,8 @@ def test_models_lists_the_vertex_preview_models_without_a_request(
     js.main(["--provider", "vertex", "models"])
 
     assert capsys.readouterr().out.splitlines() == [
-        "provider: vertex; selected model: gemini-decision-exp2",
+        "provider: vertex; selected model: gemini-decision-2",
+        "gemini-decision-2     Gemini Decision 2",
         "gemini-decision-exp   Gemini Decision 1 (preview)",
         "gemini-decision-exp2  Gemini Decision 2 (preview)",
     ]
@@ -1335,7 +1343,7 @@ def test_auto_status_shows_the_vertex_project_and_token_source(
     assert (
         capsys.readouterr()
         .out.rstrip()
-        .endswith(f"provider: vertex\nmodel: gemini-decision-exp2\n{expected}")
+        .endswith(f"provider: vertex\nmodel: gemini-decision-2\n{expected}")
     )
     assert not calls.exists(), "status must not fetch a token"
 
@@ -1593,7 +1601,7 @@ def test_hook_names_the_vertex_model_that_decided(
     output = json.loads(js.run_hook(json.dumps(event), 2000, js.Selection("vertex")))
 
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert "(gemini-decision-exp2 confidence 83%)" in context and "Jev" not in context
+    assert "(gemini-decision-2 confidence 83%)" in context and "Jev" not in context
 
 
 def test_choice_question_needs_two_options() -> None:
@@ -2047,8 +2055,8 @@ def test_route_explain_and_validate_show_what_openrouter_charged(
             "jev-preview",
         ),
         ({}, "openrouter", "~typesafe/jev-latest", "~typesafe/jev-latest"),
-        ({}, "gemini", None, "gemini-decision-1"),
-        ({"SKILL_ROUTER_MODEL": "jev-1.14.0"}, "gemini", None, "gemini-decision-1"),
+        ({}, "gemini", None, "gemini-decision-2"),
+        ({"SKILL_ROUTER_MODEL": "jev-1.14.0"}, "gemini", None, "gemini-decision-2"),
         (
             {"SKILL_ROUTER_MODEL": "jev-1.14.0", "SKILL_ROUTER_GEMINI_MODEL": "g-2"},
             "gemini",

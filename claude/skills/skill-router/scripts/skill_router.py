@@ -6,9 +6,9 @@ Jev (TypeSafe's System One model) answers typed questions only: it ranks the ski
 directory and scores the top candidates. Every decision (threshold, fallback, what
 gets loaded) is made in this file. Routing sends POST /v1/systemone to TypeSafe or
 to OpenRouter (which serves the same wire format), or, when named, POST
-/v1beta/decisions to Google's Decisions API (gemini-decision-1), which asks the
+/v1beta/decisions to Google's Decisions API (gemini-decision-2), which asks the
 same question types in its own envelope, or to the same Decisions API on Vertex AI
-(gemini-decision-exp2, a Google Cloud preview) with an OAuth access token; the
+(gemini-decision-2, a Google Cloud preview) with an OAuth access token; the
 `models` command sends one GET for the provider's model list. Nothing a model
 returns is executed: a Choice can only name an option that was sent.
 
@@ -60,8 +60,8 @@ DEFAULT_TIMEOUT_MS = 2000
 # fit, with interpreter start-up, inside HOOK_TIMEOUT_SECONDS.
 VERTEX_TIMEOUT_MS = 4000
 DEFAULT_MODEL = "jev-latest"
-GEMINI_DEFAULT_MODEL = "gemini-decision-1"
-VERTEX_DEFAULT_MODEL = "gemini-decision-exp2"
+GEMINI_DEFAULT_MODEL = "gemini-decision-2"
+VERTEX_DEFAULT_MODEL = "gemini-decision-2"
 # A Google Cloud project ID (6-30 characters) or project number, as it may appear
 # in a request path; anything else would let a variable rewrite the URL.
 PROJECT_SHAPE = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{1,20}")
@@ -492,7 +492,8 @@ PROVIDERS: dict[str, Provider] = {
             token_command=("gcloud", "auth", "print-access-token"),
             project_envs=("SKILL_ROUTER_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT"),
             static_models=(
-                (VERTEX_DEFAULT_MODEL, "Gemini Decision 2 (preview)"),
+                (VERTEX_DEFAULT_MODEL, "Gemini Decision 2"),
+                ("gemini-decision-exp2", "Gemini Decision 2 (preview)"),
                 ("gemini-decision-exp", "Gemini Decision 1 (preview)"),
             ),
             timeout_ms=VERTEX_TIMEOUT_MS,
