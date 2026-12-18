@@ -459,9 +459,9 @@
     "decision-compaction@claude-code-mods": {
       "options": {
         "provider": "vertex",
-        "model": "gemini-decision-exp2",
+        "model": "gemini-decision-2",
         "providerDecision": false,
-        "compactAtPercent": 75
+        "compactAtPercent": 80
       }
     },
     "claude-security@claude-plugins-official": {
