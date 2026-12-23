@@ -482,6 +482,19 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 
 ---
 
+## Memory
+
+- **Use OMC's memory, not Claude Code's native auto memory.** Native auto memory is switched off
+  (`autoMemoryEnabled: false` in `~/.claude/settings.json`). Do not save new notes or `MEMORY.md` lines under
+  `~/.claude/projects/<project>/memory/`; the notes already there are kept, and are read, edited or deleted only
+  when I ask.
+  - Durable project knowledge and standing directives go to OMC project memory (`project_memory_add_note`,
+    `project_memory_add_directive`). Short context for the next turns goes to the OMC notepad
+    (`notepad_write_priority`, `notepad_write_working`, `notepad_write_manual`).
+  - `/oh-my-claudecode:remember` sorts a session's findings into these stores.
+
+---
+
 ## MCP Server
 
 - Web search: Use the `mcp-gemini-google-search` MCP server, not the built-in `WebSearch` tool.
