@@ -18,6 +18,8 @@
     "OMC_JEV": "all:active",
     "OMC_PLUGIN_ROOT": "/Users/zchee/src/github.com/Yeachan-Heo/oh-my-claudecode",
     "OMC_READ_BUDGET": "off",
+    "SKILL_ROUTER_PROVIDER": "vertex",
+    "SKILL_ROUTER_VERTEX_MODEL": "gemini-decision-2",
     "TRACE_TO_LANGSMITH": "false"
   },
   "includeCoAuthoredBy": true,
