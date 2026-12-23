@@ -13,7 +13,7 @@
     "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS": "256",
     "OMC_ANTIGRAVITY_TIMEOUT_MS": "1500000",
     "OMC_ASK_ANTIGRAVITY_MODEL": "gemini-4-carbon-high",
-    "OMC_CONTEXT_GUARD_THRESHOLD": "90",
+    "OMC_CONTEXT_GUARD_THRESHOLD": "75",
     "OMC_GIT_GUARDRAILS": "0",
     "OMC_JEV": "all:active",
     "OMC_PLUGIN_ROOT": "/Users/zchee/src/github.com/Yeachan-Heo/oh-my-claudecode",
@@ -477,7 +477,7 @@
         "provider": "vertex",
         "model": "gemini-decision-2",
         "providerDecision": false,
-        "compactAtPercent": 80
+        "compactAtPercent": 70
       }
     },
     "claude-security@claude-plugins-official": {
