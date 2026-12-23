@@ -1,7 +1,7 @@
 ---
-name: gpt-daybreak-blue-security-reviewer
-description: Security vulnerability detection specialist (OWASP Top 10, secrets, unsafe patterns)
-model: "claude-gpt-daybreak-blue-latest[1m]"
+name: gpt6-sol-daybreak-security-reviewer
+description: "Security vulnerability detection specialist (OWASP Top 10, secrets, unsafe patterns) (GPT-6 Sol with the Daybreak Blue access program)"
+model: "claude-gpt-6-sol-daybreak[1m]"
 level: 3
 tools: Bash, Read, Glob, Grep, SendMessage
 disallowedTools: Write, Edit

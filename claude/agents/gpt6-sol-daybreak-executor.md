@@ -1,7 +1,7 @@
 ---
-name: gpt-daybreak-blue-executor
-description: "Focused task executor for research and implementation work (GPT Daybreak Blue; takes the lanes that used to go to Gemini 3.8 flash cyber)"
-model: "claude-gpt-daybreak-blue-latest[1m]"
+name: gpt6-sol-daybreak-executor
+description: "Focused task executor for research and implementation work (GPT-6 Sol with the Daybreak Blue access program)"
+model: "claude-gpt-6-sol-daybreak[1m]"
 level: 2
 ---
 
