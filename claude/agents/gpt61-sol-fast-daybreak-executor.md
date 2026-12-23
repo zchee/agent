@@ -1,7 +1,7 @@
 ---
-name: gpt6-sol-daybreak-executor
-description: "Focused task executor for research and implementation work (GPT-6 Sol with the Daybreak Blue access program)"
-model: "claude-gpt-6-sol-daybreak[1m]"
+name: gpt61-sol-fast-daybreak-executor
+description: "Focused task executor for research and implementation work (GPT-6.1 Sol, priority tier, with the Daybreak Blue access program)"
+model: "claude-gpt-6.1-sol-fast-daybreak[1m]"
 level: 2
 ---
 

@@ -240,7 +240,7 @@ judges them useful, without asking each time):
 | `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) | `~/.claude/agents/gemini4-hydrogen-executor.md` |
 | `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) | `~/.claude/agents/gemini4-carbon-{architect,code-reviewer,critic,executor,verifier}.md` |
 | `claude-gemini-4-neon[1m]` | architecture, critique, code review, verification and execution (`gemini4-neon-*` agent types) | `~/.claude/agents/gemini4-neon-{architect,code-reviewer,critic,executor,verifier}.md` |
-| `claude-gpt-daybreak-blue-latest[1m]` | security reviews, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored); routing was intermittent on the earlier grok id and has not been measured on this id, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt-daybreak-blue-security-reviewer.md` |
+| `claude-gpt-6.1-sol-daybreak[1m]`, `claude-gpt-6.1-sol-fast-daybreak[1m]`, `claude-gpt-6-luna-daybreak[1m]`, `claude-gpt-6-luna-fast-daybreak[1m]` | security reviews (default `claude-gpt-6.1-sol-daybreak[1m]`) and security-adjacent execution, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored). Daybreak Blue is an access program, not a model: the proxy asks for it when a Codex id ends in `-daybreak`, and lists such an id only for a model whose Codex model cache entry offers it (on 2026-12-23: GPT-6 Astra, Sol and Luna, and GPT-6.1 Sol; not 6.1 Terra, 6.2 or 6.3). The former `gpt-daybreak-blue-latest` id gets HTTP 400. Routing has not been measured on these ids, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt61-{sol,sol-fast}-daybreak-{security-reviewer,executor}.md`, `~/.claude/agents/gpt6-{luna,luna-fast}-daybreak-{security-reviewer,executor}.md` |
 | `claude-opus-5-5[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
 Implementing lanes default to Claude (opus
@@ -295,7 +295,8 @@ findings', vulnerability hunting, or triaging/remediating such findings —
 must not run in a Fable lead context: those workloads can trip
 the dual-use security check whose fallback lands on an Opus model (expensive,
 unwanted). Instead, stand up a **worker via the team runtime, on GPT Daybreak Blue
-(`claude-gpt-daybreak-blue-latest[1m]`, see the cross-vendor section above; opus when the
+(`claude-gpt-6.1-sol-daybreak[1m]`, agent type `gpt61-sol-daybreak-security-reviewer`, see the
+cross-vendor section above; opus when the
 gateway or the routing is unavailable)** through the `/oh-my-claudecode:team` flow, or an
 Agent-tool spawn when the team runtime is unavailable, and delegate the
 security-review execution there. The Fable lead receives the findings

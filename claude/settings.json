@@ -375,11 +375,19 @@
       "effortLevel": "high",
       "autoCompactWindow": 800000
     },
-    "claude-gpt-daybreak-blue-latest": {
+    "claude-gpt-6.1-sol-daybreak": {
       "effortLevel": "high",
       "autoCompactWindow": 828000
     },
-    "claude-gpt-daybreak-blue-latest-fast": {
+    "claude-gpt-6.1-sol-fast-daybreak": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gpt-6-luna-daybreak": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gpt-6-luna-fast-daybreak": {
       "effortLevel": "high",
       "autoCompactWindow": 828000
     },
