@@ -686,14 +686,13 @@ from rich.pretty import pprint
 
 ---
 
-## Claude Code source of truth: `claude-code-reverse-new`
+## Claude Code source of truth: `claude-code-reverse
 
 - **The newest unpacked Claude Code CLI (`cli.unpack.js`) lives at
-  `/Users/zchee/src/github.com/zchee/claude-code-reverse-new`.** Read that tree whenever a task needs Claude
-  Code's real behaviour (storage shapes such as the credential blob and its `mcpOAuth` siblings, config keys,
-  env vars, keychain service names, lock paths, wire formats). The older trees (`claude-code-reverse`,
-  `claude-code-reverse-tmp`, `claude-code-reverse-hack`, `agent-reverse-engineering/claude/...`) are stale
-  snapshots; do not cite them as current. Check `package.json` `version` and `git log -1` in the tree and
+  `/Users/zchee/src/github.com/zchee/claude-code-reverse`.** Read that tree whenever a task needs Claude
+  Code's real behaviour (...). The older trees (`claude-code-reverse-tmp`, `claude-code-reverse-hack`,
+  `agent-reverse-engineering/claude/...`) are stale snapshots; do not cite them as current. ...
+  Check `package.json` `version` and `git log -1` in the tree and
   compare with `claude --version` before relying on a line number. This applies to
   every project.
 
