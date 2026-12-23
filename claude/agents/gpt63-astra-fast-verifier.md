@@ -1,7 +1,7 @@
 ---
-name: gpt62-astra-verifier
-description: "Verification strategy, evidence-based completion checks, test adequacy (GPT 6.2 astra; complex tasks)"
-model: "claude-gpt-6.2-astra[1m]"
+name: gpt63-astra-fast-verifier
+description: "Verification strategy, evidence-based completion checks, test adequacy (GPT 6.3 astra-fast; complex tasks)"
+model: "claude-gpt-6.3-astra-fast[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---

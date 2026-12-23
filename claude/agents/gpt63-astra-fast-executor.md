@@ -1,7 +1,7 @@
 ---
-name: gpt62-astra-executor
-description: "Focused task executor for research and implementation work (GPT 6.2 astra; complex tasks)"
-model: "claude-gpt-6.2-astra[1m]"
+name: gpt63-astra-fast-executor
+description: "Focused task executor for research and implementation work (GPT 6.3 astra-fast; complex tasks)"
+model: "claude-gpt-6.3-astra-fast[1m]"
 level: 2
 ---
 

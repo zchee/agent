@@ -1,7 +1,7 @@
 ---
-name: gpt62-astra-fast-code-reviewer
-description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (GPT 6.2 astra-fast; complex tasks)"
-model: "claude-gpt-6.2-astra-fast[1m]"
+name: gpt63-astra-fast-code-reviewer
+description: "Expert code review specialist with severity-rated feedback, logic defect detection, SOLID principle checks, style, performance, and quality strategy (GPT 6.3 astra-fast; complex tasks)"
+model: "claude-gpt-6.3-astra-fast[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---

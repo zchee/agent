@@ -1,7 +1,7 @@
 ---
-name: gpt62-astra-ultrafast-architect
-description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (GPT 6.2 astra-ultrafast; complex tasks)"
-model: "claude-gpt-6.2-astra-ultrafast[1m]"
+name: gpt63-astra-fast-architect
+description: "Strategic Architecture & Debugging Advisor (READ-ONLY) (GPT 6.3 astra-fast; complex tasks)"
+model: "claude-gpt-6.3-astra-fast[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---

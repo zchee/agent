@@ -1,7 +1,7 @@
 ---
-name: gpt62-astra-fast-critic
-description: "Work plan and code review expert — thorough, structured, multi-perspective (GPT 6.2 astra-fast; complex tasks)"
-model: "claude-gpt-6.2-astra-fast[1m]"
+name: gpt63-astra-fast-critic
+description: "Work plan and code review expert — thorough, structured, multi-perspective (GPT 6.3 astra-fast; complex tasks)"
+model: "claude-gpt-6.3-astra-fast[1m]"
 level: 3
 disallowedTools: Write, Edit
 ---
