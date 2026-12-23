@@ -515,7 +515,7 @@
   ],
   "prefersReducedMotion": false,
   "timeFormat": "12-hour",
-  "autoMemoryEnabled": true,
+  "autoMemoryEnabled": false,
   "autoDreamEnabled": true,
   "showThinkingSummaries": true,
   "skipDangerousModePermissionPrompt": true,
