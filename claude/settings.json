@@ -33,9 +33,6 @@
     "defaultMode": "bypassPermissions"
   },
   "model": "claude-mythos-5-2",
-  "fallbackModel": [
-    "claude-fable-5-2"
-  ],
   "enableAllProjectMcpServers": false,
   "deniedMcpServers": [
     {
