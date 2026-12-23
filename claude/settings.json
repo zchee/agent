@@ -383,6 +383,14 @@
       "effortLevel": "high",
       "autoCompactWindow": 828000
     },
+    "claude-gpt-6-astra-daybreak": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
+    "claude-gpt-6-astra-fast-daybreak": {
+      "effortLevel": "high",
+      "autoCompactWindow": 828000
+    },
     "claude-gpt-6-luna-daybreak": {
       "effortLevel": "high",
       "autoCompactWindow": 828000
