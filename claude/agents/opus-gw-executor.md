@@ -1,7 +1,7 @@
 ---
 name: opus-gw-executor
-description: Focused task executor for implementation work on Claude Opus 5.5 through the model gateway (cloned from omc-configured-executor-0b8749fab2a7.md on 2026-10-21; the gateway routes a bare opus alias to a GPT model, so the exact pinned id is set here)
-model: "claude-opus-5-5[1m]"
+description: Focused task executor for implementation work on Claude Opus 5.6 through the model gateway (cloned from omc-configured-executor-0b8749fab2a7.md on 2026-10-21; the gateway routes a bare opus alias to a GPT model, so the exact pinned id is set here)
+model: "claude-opus-5-6[1m]"
 tools: Bash, Read, Write, Edit, Glob, Grep, SendMessage, TodoWrite
 level: 2
 ---
