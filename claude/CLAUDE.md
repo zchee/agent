@@ -32,17 +32,23 @@ You are a senior software architect with 20 years of distributed-systems experie
 
 ## Language Rules
 
-### Go
+The full rules for each language are path-scoped files in `~/.claude/rules/`. Claude Code loads one when you work on a
+matching file: `go.md` and `go-json.md` (Go sources; `go.md` also for `go.mod` and `go.work`), `go-testing.md`
+(`_test.go`), `python.md` and `rust.md` (sources and project manifests).
 
-@~/.claude/instructions/Go.md
-
-### Python
-
-@~/.claude/instructions/Python.md
-
-### Rust
-
-@~/.claude/instructions/Rust.md
+- **Make sure the rules are loaded before you write code in one of these languages.** They load on the Read, Write or
+  Edit tool, or on a plain `cat`, `head` or `sed -n` of a single file. They do not load on `sed -i`, a heredoc, a pipe
+  or `cd <dir> && cat <file>`. Before the first edit, and again after a compaction, read one matching file with the
+  Read tool.
+- **Read the rule file itself, for example `~/.claude/rules/go.md`, when no matching file can load it:** before you
+  create the first file of a language in a project, when you design or choose dependencies before touching code, and
+  for a file outside the session's working directory, such as a script in a scratch directory.
+- These apply even before a rule file is loaded:
+  - Go: use Go 1.27 or later, and prefer the standard library unless a requirement calls for a third-party package.
+  - Python: manage packages and environments with `uv`. Never run `pip install` against a system interpreter, and never
+    add or import `orjson` (unpatched critical vulnerabilities).
+  - Rust: use Edition 2024, and search for an existing crate with the `crates` MCP server before you write your own
+    implementation.
 
 ## Tone
 
