@@ -204,6 +204,40 @@ likely caused it.
 - OMC hooks inject `<system-reminder>` tags: `hook success: Success` (proceed), `[MAGIC KEYWORD: ...]` (invoke the named skill), `The boulder never stops` (continuation mode is active).
 - `/oh-my-claudecode:cancel` ends an execution mode; cancel when the work is done and verified, or blocked.
 
+### Context usage and compaction: measure in the same turn, never repeat a number
+
+- **A context-usage figure, and any statement that the session is waiting for a compaction, comes from a
+  measurement made in that same turn.** A hook message is a reading taken when the hook ran; an earlier turn's
+  figure is older still. Treat both the way the `date` rule treats a time: never restate them as the present.
+  - **Measure:** the OMC HUD stores the status-line input that Claude Code computes, per session:
+    `f="<state root>/.omc/state/sessions/$CLAUDE_CODE_SESSION_ID/hud-stdin-cache.json"; jq -r '"\(.context_window.used_percentage)% of \(.context_window.context_window_size) tokens"' "$f"; echo "age $(( $(date +%s) - $(date -r "$f" +%s) )) s"`.
+    `CLAUDE_CODE_SESSION_ID` is set in the Bash tool's environment; teammates write their own caches, so select by
+    that id, not by the newest file. The cache was 4–10 s old when measured, and its `transcript_path` names the
+    session's transcript.
+  - **Detect a compaction:** the transcript gets one record per compaction:
+    `jq -r 'select(.type=="system" and .subtype=="compact_boundary") | "\(.timestamp) \(.compactMetadata.trigger) \(.compactMetadata.preTokens) -> \(.compactMetadata.postTokens)"' "$(jq -r .transcript_path "$f")"`.
+    A `SessionStart hook additional context` block that arrives in the middle of a conversation is the same event
+    seen from inside: SessionStart hooks run again at a compaction (and at a resume or a clear). When one appears,
+    measure before writing anything about context.
+  - **Without the HUD cache:** add `input_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` of
+    the last main-chain assistant record of the transcript and divide by the window size.
+- **OMC's Stop-hook message `[OMC HIGH] Context at N% ... Run /compact immediately` is a reading, not a state.**
+  The hook (`scripts/context-guard-stop.mjs`) blocks at `OMC_CONTEXT_GUARD_THRESHOLD` (75 here) and at most twice
+  per session, then stays silent; neither its last number nor its silence says what the usage is now. Claude
+  Code compacts by itself at `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (80 here).
+  - **How to apply:** on that message, write the checkpoint, measure, and tell the user once with the measured
+    figure. That is all while auto-compaction is enabled: do not hold spawns or other work, since auto-compaction
+    takes over a few points above the hook's threshold. With auto-compaction disabled, hold new spawns only while
+    a measurement of the current turn is at or above the threshold. Do not end replies with a repeated request to
+    run `/compact`.
+  - **Why:** on 2026-12-26 (ARTEX, Claude Code 2.1.358) the hook blocked twice at 75–76%; auto-compaction ran about
+    five minutes later (05:50:39Z, 785,124 → 150,142 tokens). The lead never measured: over the next 28 minutes it
+    wrote "waiting for compaction" in 54 messages, stated a percentage with no source in 5 of them ("over 80%"),
+    and held 15 worker spawns, while the transcript's token counts for that period give 23–38%.
+  - **Not verified:** Claude Code documents `used_percentage` as the share "of the auto-compact window used, or of
+    `context_window_size` where none applies". In that session it equalled tokens ÷ `context_window_size`
+    (386,827 ÷ 1,000,000 → 39); compare it with the token counts in the same file when the two could differ.
+
 ### Worker spawn mechanism: native tmux split panes teammates
 
 All workers — implementation lanes and planning/review lanes (`planner`,
