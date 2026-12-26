@@ -342,7 +342,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 ### Rules
 
 - Intent line first; describe why, not what.
-- Use trailers only when they add decision context.
+- Always include the `Co-Authored-By` trailer shown in the format above. Add any other trailer only when it adds decision context.
 - When a cross-vendor implementation lane wrote the code, the `Co-Authored-By` trailer must credit that lane, kept alongside the Claude architect trailer:
   - codex lane: `Co-Authored-By: Codex <noreply@openai.com>`
   - grok lane: `Co-Authored-By: Grok <noreply@x.ai>`
@@ -604,12 +604,12 @@ from rich.pretty import pprint
 
 ---
 
-## Claude Code source of truth: `claude-code-reverse
+## Claude Code source of truth: `claude-code-reverse`
 
 - **The newest unpacked Claude Code CLI (`cli.unpack.js`) lives at
   `/Users/zchee/src/github.com/zchee/claude-code-reverse`.** Read that tree whenever a task needs Claude
-  Code's real behaviour (...). The older trees (`claude-code-reverse-tmp`, `claude-code-reverse-hack`,
-  `agent-reverse-engineering/claude/...`) are stale snapshots; do not cite them as current. ...
+  Code's real behaviour. The older trees (`claude-code-reverse-tmp`, `claude-code-reverse-hack`,
+  `agent-reverse-engineering/claude/...`) are stale snapshots; do not cite them as current.
   Check `package.json` `version` and `git log -1` in the tree and
   compare with `claude --version` before relying on a line number. This applies to
   every project.
@@ -625,7 +625,7 @@ from rich.pretty import pprint
   plugin's skill, agent or hook definition from there. `installed_plugins.json` beside `cache/` names the version
   each plugin uses; other version directories are leftovers. A plugin whose `claude plugin list` entry shows
   "Read from:" is loaded from that local checkout, not from `cache/`.
-  - `~/.claude/plugins/cache/`, `marketplaces/` and `data/` are gitignored in this repository; keep them so, since
-    they hold tens of thousands of files.
+  - `~/.claude/plugins/cache/` and `marketplaces/` are gitignored in the `agent` repository; keep them so, since they
+    hold tens of thousands of files. Its `.gitignore` does not list `data/`; do not commit that directory either.
   - `$XDG_DATA_HOME/claude-agent-plugins` is a symlink to `~/.claude/plugins`, kept because
     `installed_plugins.json`, `known_marketplaces.json` and long-running processes still use that path.
