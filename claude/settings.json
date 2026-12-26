@@ -151,7 +151,7 @@
     "google-agents-cli@google-agents-cli": false,
     "image-view@claude-image-view": true,
     "langsmith-tracing@langsmith-claude-code-plugins": false,
-    "lapdog@lapdog": true,
+    "lapdog@lapdog": false,
     "mcp-gemini-google-search@mcp-gemini-google-search": true,
     "modern-go-guidelines@goland-claude-marketplace": true,
     "oh-my-claudecode@omc": true,
