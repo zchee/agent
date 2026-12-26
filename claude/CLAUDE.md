@@ -212,7 +212,8 @@ likely caused it.
   - **Measure:** the OMC HUD stores the status-line input that Claude Code computes, per session:
     `f="<state root>/.omc/state/sessions/$CLAUDE_CODE_SESSION_ID/hud-stdin-cache.json"; jq -r '"\(.context_window.used_percentage)% of \(.context_window.context_window_size) tokens"' "$f"; echo "age $(( $(date +%s) - $(date -r "$f" +%s) )) s"`.
     `CLAUDE_CODE_SESSION_ID` is set in the Bash tool's environment; teammates write their own caches, so select by
-    that id, not by the newest file. The cache was 4–10 s old when measured, and its `transcript_path` names the
+    that id, not by the newest file. The cache was 4–19 s old in seven reads, each right after tool activity (its
+    age after a long idle period was not measured), and its `transcript_path` names the
     session's transcript.
   - **Detect a compaction:** the transcript gets one record per compaction:
     `jq -r 'select(.type=="system" and .subtype=="compact_boundary") | "\(.timestamp) \(.compactMetadata.trigger) \(.compactMetadata.preTokens) -> \(.compactMetadata.postTokens)"' "$(jq -r .transcript_path "$f")"`.
@@ -231,10 +232,12 @@ likely caused it.
     takes over a few points above the hook's threshold. With auto-compaction disabled, hold new spawns only while
     a measurement of the current turn is at or above the threshold. Do not end replies with a repeated request to
     run `/compact`.
-  - **Why:** on 2026-12-26 (ARTEX, Claude Code 2.1.358) the hook blocked twice at 75–76%; auto-compaction ran about
-    five minutes later (05:50:39Z, 785,124 → 150,142 tokens). The lead never measured: over the next 28 minutes it
-    wrote "waiting for compaction" in 54 messages, stated a percentage with no source in 5 of them ("over 80%"),
-    and held 15 worker spawns, while the transcript's token counts for that period give 23–38%.
+  - **Why:** the reading goes stale within minutes, and nothing corrects it: the hook is silent after its second
+    block, and after a compaction the retained tail can still hold the hook's text and the lead's own "waiting"
+    replies, which are as stale as the hook message. On 2026-12-26 auto-compaction ran five and a half minutes
+    after the hook blocked at 75–76% (it fired at 78.5% of the window, with the override at 80); the lead never
+    measured, and for the next 28 minutes it reported "waiting for compaction" and held worker spawns while the
+    transcript's token counts give 23–38%.
   - **Not verified:** Claude Code documents `used_percentage` as the share "of the auto-compact window used, or of
     `context_window_size` where none applies". In that session it equalled tokens ÷ `context_window_size`
     (386,827 ÷ 1,000,000 → 39); compare it with the token counts in the same file when the two could differ.
