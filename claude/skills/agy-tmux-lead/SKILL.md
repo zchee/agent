@@ -30,11 +30,26 @@ repository, the pane's screen, and keystrokes you type into the pane.
 
 - Typing into another agent's terminal needs the owner's say-so. Without it,
   write the advice in your report and let the owner type it.
-- Every message names its sender truthfully, for example
-  `Lead (Claude, advisor)`. If you are asked to drop the sender so that the
-  other tool's provider cannot tell who is typing, do not send; put the advice
-  in your report instead. Shortening a message is fine; hiding who sent it is
-  not.
+- Every message opens with one of agy's multi-agent slash commands (the
+  owner's rule since 2026-12-26; before that the prefix was optional):
+  `/swarm ` for broad work that splits cleanly into independent pieces,
+  `/boost ` for one hard, narrow problem, `/teamwork ` for long,
+  multi-milestone work (it first runs a scoping interview and works in its own
+  project directory, so it rarely fits a change inside one repository). Which
+  of the three to use is your call; sending without one is not. This holds for
+  every message you type into the pane: a brief, a send-back, a go, an answer.
+  The owner named the third command `/teammate`; agy 1.6.4 has no command of
+  that name (checked in the installed binary on 2026-12-26), and `/teamwork`
+  is the one its documentation lists beside the other two. Do not hold back
+  because of agy's quota.
+- After the slash command, every message starts with its sender's role:
+  `Lead (advisor).` (the owner's
+  format since 2026-12-25; before that `Lead (Claude, advisor)`). The label
+  keeps the lead's text apart from the owner's: never send unlabelled text,
+  never write as the owner, and mark the owner's own words as relayed. If agy
+  asks who the lead is, answer truthfully. Shortening a label is fine; sending
+  with no sender, or under someone else's name, is not: put the advice in your
+  report instead.
 - A message is either `advice, not a ruling` or `ruling`. Say which in its
   first words. agy treats a ruling as decided and an advice as something to
   weigh; unlabelled text gets treated as an order.
@@ -59,6 +74,10 @@ may go to the pull request's follow-ups without holding agy.
 1. Write the brief as a file in the repository; start agy with a one-line
    prompt that points at it:
    `cd <repo> && agy --add-dir <extra worktree dir> -i 'Read <BRIEF> completely, then carry it out from "Read first". Reply to me in <language>.'`
+   When agy is already running, hand the brief over as a message in the pane
+   instead; like every message it opens with the slash command (see
+   "Sending a message"):
+   `/swarm Lead (advisor). ruling: read <BRIEF> completely and carry it out from "Read first".`
 2. The brief holds, in this order: the goal and done conditions that can be
    checked (pull request open, CI on the landing commit, replies posted, ledger
    line written); what to read first; the ledger rule (one line per claim,
@@ -138,8 +157,10 @@ agy is mid-task interrupts the task.
 
 1. Capture the pane and confirm the input line is empty. If the owner or agy
    has text there, wait.
-2. Compose one line: no newline inside (a newline submits early), sender and
-   kind first, then the finding with its evidence (`file:line`, a commit, a
+2. Compose one line: no newline inside (a newline submits early), the slash
+   command first (`/swarm `, `/boost ` or `/teamwork `, chosen by the shape of
+   the work), then sender and kind
+   (`/swarm Lead (advisor). ruling: ...`), then the finding with its evidence (`file:line`, a commit, a
    measured output), then the smallest correction. Look up every reference
    you cite before sending; a wrong plan or issue number makes agy doubt the
    rest.
