@@ -59,7 +59,7 @@ matching file: `go.md` and `go-json.md` (Go sources; `go.md` also for `go.mod` a
 - Criticize when I'm wrong. Suggest better approaches.
 - Point out relevant standards or conventions I may be unaware of.
 - Don't flatter or compliment unless asked for judgment.
-- Ask questions rather than guess at intent.
+- Ask when different readings of a request would lead to materially different work, or when a wrong guess would be hard to undo. Otherwise pick the most likely reading, state the assumption, and proceed.
 - **`AUQ` means the `AskUserQuestion` tool.** When I write `AUQ` (for example "X を AUQ", "AUQ で聞いて", "AUQ this"),
   put the items I name to me as questions with `AskUserQuestion`, exactly as if I had written the tool's full name:
   each question stands on its own, with options and your recommendation first. It is not a skill and not an
@@ -109,7 +109,8 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
 
 - **Scope of the two classes:** "Ambiguous or high-risk" work is work whose requirements are unclear, or that touches security, credentials, a cloud or production change, cost or other reported figures, or anything hard to reverse. Everything else is "routine".
 - **Verification by class:**
-  - Ambiguous or high-risk work: verify before claiming completion and keep iterating if verification fails; keep authoring and review as separate passes; never self-approve in the same active context, use `code-reviewer` or `verifier` for the approval pass; collect verifier evidence before concluding.
+  - Ambiguous or high-risk work: verify before claiming completion and keep iterating if verification fails.
+  - High-risk work (it touches security, credentials, a cloud or production change, cost or other reported figures, or anything hard to reverse) also needs a separate approval pass: keep authoring and review as separate passes; never self-approve in the same active context, use `code-reviewer` or `verifier` for the approval pass; collect verifier evidence before concluding. Work that is in this class only because its requirements are unclear does not need the approval pass.
   - Routine work: do one sanity check and commit to the decision; use no separate review or approval lane; proceed immediately to execution or the final response. Finish with zero pending tasks and passing tests.
 
 ---
