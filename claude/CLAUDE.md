@@ -1,6 +1,9 @@
 ## Working rules
 
-- **This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
+- **In a repository the user owns, the codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.**
+  In a fork of someone else's project, a third-party repository or a contributor's branch, follow the upstream
+  design and conventions, and change only what the request needs. A project `CLAUDE.md` that says who owns the code
+  overrides this default, so a fork developed as its own project is declared there.
 - **Keep the internal reasoning in English, even if the user inputs a prompt in Japanese.**
   - **If the user prompts in Japanese, the response should be in Japanese only. Append an English version after the Japanese one only when that prompt explicitly asks for it.**
   - **Write instructions to workers in English too.** Every prompt, brief, charter and follow-up message sent to a worker, subagent, teammate lane or workflow agent (the Agent tool, SendMessage, Workflow scripts) is in English, even when the user writes in Japanese. The rule above still governs what the user reads: the reply to the user stays in Japanese.
@@ -448,7 +451,7 @@ Co-Authored-By: <name of the Claude model running the session, as the environmen
 
 - **Format C, C++, and Objective-C sources with the global style:**
   `clang-format -style=file:~/.config/llvm/.clang-format -i <files>`
-  - **Only for codebases you own.** In a fork of an upstream project, follow the
+  - **Only for codebases that are yours under the ownership rule in Working rules.** In any other repository, follow the
     upstream's own style (its `.clang-format`, or its existing conventions) so
     diffs stay reviewable against upstream.
   - The style is Google-based with `IndentWidth: 2`, `ColumnLimit: 120`, and the
