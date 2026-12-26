@@ -1,6 +1,6 @@
 ---
 name: agy-tmux-lead
-description: Lead another coding agent (agy, the Antigravity CLI) that runs in a tmux pane - hand it units with a brief and a ledger, watch it without interrupting, check its claims against primary sources, and send advice or rulings with tmux send-keys. Use when the owner says agy is implementing in a tmux pane and asks Claude to watch, advise or manage it, or to hand planned work to agy.
+description: Lead another coding agent (agy, the Antigravity CLI) that runs in a tmux pane - hand it units with a brief and a ledger, watch it without interrupting (with the Monitor tool when it is available), check its claims against primary sources, and send advice or rulings with tmux send-keys. Use when the owner says agy is implementing in a tmux pane and asks Claude to watch, advise or manage it, or to hand planned work to agy.
 triggers:
   - agy
   - antigravity
@@ -9,6 +9,8 @@ triggers:
   - agy にアドバイス
   - agy に委譲
   - watch agy
+  - monitor agy
+  - agy を monitor
   - lead agy
 ---
 
@@ -102,7 +104,142 @@ repeated full runs.
 
 ## Watching without interrupting
 
+agy does not call you. You learn of a frozen pull request, a question or a
+finished unit only by looking, so keep a watch running for as long as agy has
+work in flight, and start it before you begin long work of your own. On
+2026-12-26 a lead reported "waiting for agy to freeze the pull request" with
+no watch running; agy waited 42 minutes for a read until the owner noticed.
+
+### With the Monitor tool (preferred)
+
+Monitor turns every stdout line of a script into a notification and keeps the
+script running, so one start covers many events. A one-shot background
+command ends at its first event and has to be started again after each one,
+and that restart is the step that gets forgotten.
+
+Write the script to a file in your scratch directory once, then start it:
+`Monitor(command: "bash <file>", description: "agy: ledger, main and pull requests, pane", timeout_ms: 1800000)`.
+
+```bash
+#!/usr/bin/env bash
+# One stdout line per event about agy; silent while nothing changes.
+# What was last seen is kept in STATE, so a start after a gap reports what
+# changed while no watch was running.
+set -u
+REPO='<repository root>'; LEDGER='<LEDGER>'; PANE='<PANE>'
+STATE='<a file in your scratch directory, one per ledger>'
+QUIET_AFTER=90; MAX_CATCHUP=12
+
+count() { wc -l < "$LEDGER" 2>/dev/null | tr -d ' '; }
+hosted() { # main and the open pull requests with their heads
+  local m p
+  m="$(git -C "$REPO" ls-remote origin refs/heads/main 2>/dev/null | cut -c1-8)"
+  p="$(cd "$REPO" && gh pr list --json number,headRefOid --jq '[.[] | "\(.number):\(.headRefOid[0:8])"] | sort | join(",")' 2>/dev/null | tail -n 1)"
+  [ -n "$m" ] && printf 'main=%s open=[%s]' "$m" "$p"
+}
+pane_sum() { tmux capture-pane -p -t "$PANE" -S -40 2>/dev/null | cksum | cut -d' ' -f1; }
+pane_facts() { # facts about the pane, never its text
+  local t inp dialog
+  t="$(tmux capture-pane -p -t "$PANE" -S -12 2>/dev/null | sed 's/[[:space:]]*$//')"
+  inp="$(printf '%s\n' "$t" | grep -E '^>' | tail -n 1)"
+  dialog="$(printf '%s\n' "$t" | grep -cE '^Settings$|Keyboard: ')"
+  if [ "$inp" = ">" ]; then inp=empty; elif [ -n "$inp" ]; then inp="has text (${#inp} chars)"; else inp="not shown"; fi
+  printf 'input line %s, settings-screen lines %s' "$inp" "$dialog"
+}
+st_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | head -n 1; }
+save() { # through a temporary file, so a start never reads half a state
+  printf 'ledger=%s\nlines=%s\nhosted=%s\nseen_at=%s\n' "$LEDGER" "$lines" "$h_last" "$(date +%s)" > "$STATE.tmp" 2>/dev/null \
+    && mv -f "$STATE.tmp" "$STATE" 2>/dev/null
+}
+
+lines="$(count)"; lines="${lines:-0}"
+h_last="$(hosted)"; s_last="$(pane_sum)"; changed="$(date +%s)"; state=busy; told=0; tick=0
+# An earlier run's state counts only for the same ledger and only when its numbers are numbers.
+p_lines="$(st_get lines)"; p_h="$(st_get hosted)"; p_seen="$(st_get seen_at)"; gap="no earlier state"
+case "$p_lines" in ''|*[!0-9]*) p_lines="";; esac
+case "$p_seen" in ''|*[!0-9]*) p_seen="";; esac
+if [ "$(st_get ledger)" = "$LEDGER" ] && [ -n "$p_seen" ]; then
+  gap="unwatched for $((changed - p_seen))s"
+else
+  p_lines=""; p_h=""
+fi
+echo "armed $(date '+%H:%M:%S %Z'): ledger lines=$lines ${h_last:-hosting unread}; pane: $(pane_facts); $gap"
+if [ -n "$p_lines" ] && [ "$lines" -gt "$p_lines" ]; then
+  missed=$((lines - p_lines)); show="$missed"
+  if [ "$missed" -gt "$MAX_CATCHUP" ]; then
+    echo "ledger while unwatched: $missed new lines, the last $MAX_CATCHUP follow; read the others in the file"
+    show="$MAX_CATCHUP"
+  fi
+  tail -n "$show" "$LEDGER" | cut -c1-320 | sed 's/^/ledger (while unwatched): /'
+elif [ -n "$p_lines" ] && [ "$lines" -lt "$p_lines" ]; then
+  echo "ledger while unwatched: line count fell from $p_lines to $lines; the file was rewritten, read it"
+fi
+if [ -n "$p_h" ] && [ -n "$h_last" ] && [ "$h_last" != "$p_h" ]; then
+  echo "hosting (while unwatched): $h_last (was $p_h)"
+fi
+[ -z "$h_last" ] && h_last="$p_h" # unreadable now: compare the next read with the earlier run's
+save
+while :; do
+  sleep 15; tick=$((tick + 1))
+  n="$(count)"; n="${n:-$lines}"
+  if [ "$n" -gt "$lines" ]; then
+    tail -n "$((n - lines))" "$LEDGER" | cut -c1-320 | sed 's/^/ledger: /'; lines="$n"
+  elif [ "$n" -lt "$lines" ]; then
+    echo "ledger $(date '+%H:%M:%S'): line count fell from $lines to $n; the file was rewritten, read it"; lines="$n"
+  fi
+  if [ $((tick % 2)) -eq 0 ]; then
+    h="$(hosted)"
+    if [ -n "$h" ] && [ "$h" != "$h_last" ]; then
+      echo "hosting $(date '+%H:%M:%S'): $h (was ${h_last:-unread})"; h_last="$h"
+    fi
+  fi
+  save
+  s="$(pane_sum)"; now="$(date +%s)"
+  if [ -n "$s" ] && [ "$s" != "$s_last" ]; then s_last="$s"; changed="$now"; state=busy; fi
+  if [ "$state" = busy ] && [ $((now - changed)) -ge "$QUIET_AFTER" ]; then
+    echo "pane $(date '+%H:%M:%S'): quiet for ${QUIET_AFTER}s; $(pane_facts)"; state=quiet
+  fi
+  d="$(tmux capture-pane -p -t "$PANE" -S -12 2>/dev/null | grep -cE '^Settings$|Keyboard: ')"
+  if [ "${d:-0}" -gt 0 ] && [ "$told" = 0 ]; then echo "pane $(date '+%H:%M:%S'): a settings screen is open"; told=1; fi
+  if [ "${d:-0}" -eq 0 ]; then told=0; fi
+done
+```
+
+- The `armed` line is the proof that the watch runs. Do not report "watching
+  agy" before you have seen it.
+- The script rewrites `STATE` on every tick with the ledger line count and the
+  hosting state it last saw. A start after a gap (an expiry answered late, a
+  new session) prints what changed in between, marked `while unwatched`, and
+  the `armed` line says how long nothing was watching. The pane is not
+  replayed: read it yourself after a gap.
+- Keep one `STATE` file per ledger in your scratch directory. Delete it when
+  you want the watch to start from the present, for example after you have
+  read the whole ledger yourself.
+- It prints one line per event and nothing in between. Monitor stops a script
+  that prints too much, and every line is a turn you spend.
+- A pane event carries facts, not text: whether the input line is empty and
+  whether a settings screen is open. The owner may be typing to agy, and the
+  screen can hold things that do not belong in your transcript. Read the pane
+  yourself after the event.
+- "Quiet" means the pane stopped changing: agy finished, waits for you or the
+  owner, or waits on CI. Read the pane before concluding which. The patterns
+  `^>`, `Settings` and `Keyboard:` match agy's screen as of 2026-12-26; check
+  them against the pane if a state you can see never produces an event.
+- A Monitor lasts 30 minutes at most and sends one notice when it expires.
+  Start it again on every expiry notice while agy has work in flight. The
+  notice is what tells "agy is quiet" from "the watch is dead".
+  A late restart loses no ledger line and no hosting change, but agy may have
+  waited for you the whole time, so restart at once.
+- An event cannot reach you while one of your own commands is running. Put
+  long waits in the background, or you are deaf for their whole length.
+- Write in the run's durable notes that the watch is a Monitor, where the
+  script is, and that it is started again on expiry. The next session does not
+  inherit a running watch.
+
+### Without the Monitor tool
+
 Start one background command that wakes you; do not poll in the foreground.
+It ends at its first event, so start it again after every wake-up.
 
 ```bash
 L='<LEDGER>'; PANE='<PANE>'; n0="$(wc -l < "$L")"
@@ -121,8 +258,11 @@ date '+%Y-%m-%d %H:%M:%S %Z'; tail -n +"$((n0+1))" "$L" | cut -c1-340
 tmux capture-pane -p -t "$PANE" -S -20 | sed 's/[[:space:]]*$//' | grep -v '^$' | tail -8 | cut -c1-190
 ```
 
-- Read `m0` when the watch starts. A landing that happened before the watch
-  started is not a wake-up; check the branch yourself before starting it.
+### Either way
+
+- Read the state of `main` when the watch starts. A landing that happened
+  before the watch started is not an event; check the branch yourself before
+  starting it.
 - An unchanged pane is often a CI wait. Read the pane before concluding that
   agy is stuck.
 - Read state from files, `git`, the hosting service and the pane. Never print
@@ -148,7 +288,8 @@ tmux capture-pane -p -t "$PANE" -S -20 | sed 's/[[:space:]]*$//' | grep -v '^$' 
    comments on its own; repeating them costs it a turn.
 4. Decide: nothing to send (the usual case), one message, or a report to the
    owner because the decision is theirs.
-5. Record what you checked and what you sent, then start the watch again.
+5. Record what you checked and what you sent. A Monitor keeps running; a
+   one-shot watch has to be started again now.
 
 Send at a milestone (a ledger line, a stopped pane). A message typed while
 agy is mid-task interrupts the task.
