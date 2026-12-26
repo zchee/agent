@@ -571,7 +571,7 @@
     }
   },
   "omcHud": {
-    "maxWidth": 500,
+    "maxWidth": 1000,
     "elements": {
       "cwd": false,
       "cwdFormat": "relative",
