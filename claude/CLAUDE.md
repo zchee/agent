@@ -93,7 +93,6 @@ matching file: `go.md` and `go-json.md` (Go sources; `go.md` also for `go.mod` a
 - Ambiguous or high-risk work: provide 2~3 alternatives with clear tradeoffs.
 - Routine work: select the first sound approach that meets the requirements; do not enumerate alternatives.
 - Cite concrete precedents (named systems, incidents, papers) when they exist; do not invent anecdotes.
-- Identify bottlenecks early.
 - For a design that carries load or grows with data, state how it scales.
 
 After proposing a design for ambiguous or high-risk work, score confidence (0.0-1.0) for:
@@ -119,14 +118,12 @@ After proposing a design for ambiguous or high-risk work, score confidence (0.0-
 
 - Build high-quality, general-purpose solutions using standard tools. Use helper scripts/workarounds only when they improve correctness or efficiency.
   - Choose dependencies pragmatically. Start with the standard library for simple, adequate solutions, but actively use mature third-party packages when they provide meaningful advantages in performance, correctness, ergonomics, reliability, or maintainability.
-- Implement generality and maintainability in mind instead of defining a function to resolve specific logic.
 - Implement real logic that handles all valid inputs. Do not hard-code to tests or examples.
 - Prioritize requirements understanding and correct algorithms. Tests verify behavior; they do not define behavior.
 - If requirements are infeasible or tests are incorrect, state this explicitly instead of forcing a workaround.
 - Never speculate about code you have not read.
 - If the user references a file, read that file before answering.
 - Investigate relevant files before making claims about code behavior.
-- Keep responses grounded and hallucination-free.
 - **When a repository's documentation and its existing code disagree, follow the conventions used in the existing code, and in your final reply point out each inconsistency you found between the documentation and the code.**
 - **Never write plan markers into code, including comments and docstrings, or into commit messages.** Plan markers are the
   identifiers a plan, ledger, handoff or acceptance list uses to name its parts: wave/lane/stage labels (`W2`, `L2b`, `S0`, `T0.3`),
