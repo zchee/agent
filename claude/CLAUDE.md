@@ -221,7 +221,8 @@ likely caused it.
     measure before writing anything about context.
   - **Without the HUD cache:** add `input_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` of
     the last main-chain assistant record of the transcript and divide by the window size.
-- **OMC's Stop-hook message `[OMC HIGH] Context at N% ... Run /compact immediately` is a reading, not a state.**
+- **OMC's Stop-hook message `[OMC HIGH] Context at N% ... Run /compact immediately` (`[OMC CRITICAL]` from 90%) is a
+  reading, not a state.**
   The hook (`scripts/context-guard-stop.mjs`) blocks at `OMC_CONTEXT_GUARD_THRESHOLD` (75 here) and at most twice
   per session, then stays silent; neither its last number nor its silence says what the usage is now. Claude
   Code compacts by itself at `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (80 here).
