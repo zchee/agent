@@ -313,11 +313,6 @@ directory), which belongs to that checkout.
 - **When to check:** at the end of a run, after every worker has acknowledged
   shutdown, and before a commit. A worker that is still running writes the
   directory again.
-- **Likely cause, and prevention:** the stray directories seen so far held
-  only hook state and sat in directories a worker had been working in, so the
-  hooks appear to resolve `.omc/` against the current working directory. Tell
-  every spawned worker to run its commands from the repository root with
-  absolute paths, and not to `cd` into a subdirectory.
 
 ---
 
