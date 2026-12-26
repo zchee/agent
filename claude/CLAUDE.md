@@ -209,9 +209,8 @@ never the `omc team` CLI runtime.
 when doing it. Model routing is orthogonal and comes from the task's
 directive.
 
-Workers run via Claude Code's native `tmux` teammateMode through the
-`/oh-my-claudecode:team` method — the Agent tool with a distinct
-`name` — the only prescribed method, for every lead type.
+The Agent tool with a distinct `name`, under Claude Code's native `tmux`
+teammateMode, is the only launch method, for every lead type.
 
 ### Cross-vendor worker models (GPT, Gemini) through the model gateway
 
@@ -221,7 +220,10 @@ to the Agent tool under Claude-style ids. They are reachable **only while
 through http://127.0.0.1:18764 …`); with the gateway off, a pin to one of
 these ids is ignored and the worker silently inherits the lead's model. So:
 run `/gateway on` (or ask the user to) before spawning any lane below, and
-have every such lane state its model on line 1 of its report, then check it.
+have every such lane state its model on line 1 of its report. That line is only
+a hint: before accepting the report, check the model that the lane's transcript
+records for every assistant turn (`.message.model`; "Worker results" below says
+where transcripts are).
 
 Available ids and the lane they are for (the lead may use them whenever it
 judges them useful, without asking each time):
@@ -238,7 +240,7 @@ judges them useful, without asking each time):
 | `claude-gemini-4-hydrogen[1m]` | simple execution (`gemini4-hydrogen-executor`) | `~/.claude/agents/gemini4-hydrogen-executor.md` |
 | `claude-gemini-4-carbon[1m]` | architecture, critique, code review, verification and execution (`gemini4-carbon-*` agent types) | `~/.claude/agents/gemini4-carbon-{architect,code-reviewer,critic,executor,verifier}.md` |
 | `claude-gemini-4-neon[1m]` | architecture, critique, code review, verification and execution (`gemini4-neon-*` agent types) | `~/.claude/agents/gemini4-neon-{architect,code-reviewer,critic,executor,verifier}.md` |
-| `claude-gpt-6.1-sol-daybreak[1m]`, `claude-gpt-6.1-sol-fast-daybreak[1m]`, `claude-gpt-6-astra-daybreak[1m]`, `claude-gpt-6-astra-fast-daybreak[1m]`, `claude-gpt-6-luna-daybreak[1m]`, `claude-gpt-6-luna-fast-daybreak[1m]` | security reviews (default `claude-gpt-6.1-sol-daybreak[1m]`) and security-adjacent execution, through the team runtime or a direct Agent-tool spawn (the `[1m]` suffix is required or the pin is ignored). Daybreak Blue is an access program, not a model: the proxy asks for it when a Codex id ends in `-daybreak`, and lists such an id only for a model whose Codex model cache entry offers it (on 2026-12-23: GPT-6 Astra, Sol and Luna, and GPT-6.1 Sol; not 6.1 Terra, 6.2 or 6.3). The former `gpt-daybreak-blue-latest` id gets HTTP 400. Routing has not been measured on these ids, so run a two-line model probe first and judge the real lane by its report's model line | `~/.claude/agents/gpt61-{sol,sol-fast}-daybreak-{security-reviewer,executor}.md`, `~/.claude/agents/gpt6-{astra,astra-fast,luna,luna-fast}-daybreak-{security-reviewer,executor}.md` |
+| `claude-gpt-6.1-sol-daybreak[1m]`, `claude-gpt-6.1-sol-fast-daybreak[1m]`, `claude-gpt-6-astra-daybreak[1m]`, `claude-gpt-6-astra-fast-daybreak[1m]`, `claude-gpt-6-luna-daybreak[1m]`, `claude-gpt-6-luna-fast-daybreak[1m]` | security reviews (default `claude-gpt-6.1-sol-daybreak[1m]`) and security-adjacent execution, through the Agent tool (the `[1m]` suffix is required or the pin is ignored). Daybreak Blue is an access program, not a model: the proxy asks for it when a Codex id ends in `-daybreak`, and lists such an id only for a model whose Codex model cache entry offers it (on 2026-12-23: GPT-6 Astra, Sol and Luna, and GPT-6.1 Sol; not 6.1 Terra, 6.2 or 6.3). The former `gpt-daybreak-blue-latest` id gets HTTP 400. Routing has not been measured on these ids, so run a two-line model probe first and judge the real lane by the model its transcript records | `~/.claude/agents/gpt61-{sol,sol-fast}-daybreak-{security-reviewer,executor}.md`, `~/.claude/agents/gpt6-{astra,astra-fast,luna,luna-fast}-daybreak-{security-reviewer,executor}.md` |
 | `claude-opus-5-6[1m]` | Claude implementation while the gateway is on: the gateway routes the bare `opus` alias to a GPT model, so a Claude lane needs this exact pin (`opus-gw-executor`) | `~/.claude/agents/opus-gw-executor.md` |
 
 Implementing lanes default to Claude (opus
