@@ -160,12 +160,16 @@
     "typesafe@typesafe-ai": true,
     "terminal-mac@terminal-mac": true,
     "demolab@demolab": true,
-    "codemender-security@codemender-security": true,
     "ui-ux-pro-max@ui-ux-pro-max-skill": true,
     "agent-browser@agent-browser": true,
     "understand-anything@understand-anything": true,
     "model-gateway@claude-model-gateway": true,
-    "gateway-switch@claude-model-gateway": true
+    "gateway-switch@claude-model-gateway": true,
+    "static-analysis@trailofbits": true,
+    "superpowers@superpowers-marketplace": true,
+    "codemender-security@codemender-security": true,
+    "astryx@astryx": true,
+    "egm@egm": true
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
@@ -316,6 +320,30 @@
       "source": {
         "source": "directory",
         "path": "/Users/zchee/go/src/github.com/zchee/claude-model-gateway"
+      }
+    },
+    "trailofbits": {
+      "source": {
+        "source": "github",
+        "repo": "trailofbits/skills"
+      }
+    },
+    "superpowers-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "obra/superpowers-marketplace"
+      }
+    },
+    "astryx": {
+      "source": {
+        "source": "github",
+        "repo": "meta/astryx"
+      }
+    },
+    "egm": {
+      "source": {
+        "source": "github",
+        "repo": "google/elephant-goldfish-model"
       }
     }
   },
