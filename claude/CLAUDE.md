@@ -247,14 +247,9 @@ likely caused it.
 All workers — implementation lanes and planning/review lanes (`planner`,
 `architect`, `critic`, `verifier`, author lanes) — launch as Claude Code
 native tmux split panes teammates: the Agent tool with a distinct `name` and no
-`isolation` param. Never `in-process` by default, never separate tmux server,
-never the `omc team` CLI runtime.
-`in-process` only when a pane structurally cannot serve, and say so
-when doing it. Model routing is orthogonal and comes from the task's
-directive.
-
-The Agent tool with a distinct `name`, under Claude Code's native `tmux`
-teammateMode, is the only launch method, for every lead type.
+`isolation` param. This is the only launch method, for every lead type: never a
+separate tmux server, never the `omc team` CLI runtime. Model routing is
+orthogonal and comes from the task's directive.
 
 ### Cross-vendor worker models (GPT, Gemini) through the model gateway
 
