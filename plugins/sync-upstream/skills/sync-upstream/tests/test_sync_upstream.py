@@ -9,7 +9,7 @@ The git environment is hermetic: no global or system config, no signing, and a l
 without `--gpg-sign`, so nothing can prompt. `rebase.updateRefs` is on, because the procedure must
 not move other branches even when a user has enabled it.
 
-Run: uv run --with pytest python -m pytest claude/skills/sync-upstream/tests -q -p no:cacheprovider
+Run: uv run --with pytest python -m pytest plugins/sync-upstream/skills/sync-upstream/tests -q -p no:cacheprovider
 """
 
 from __future__ import annotations

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "sync-upstream",
+  "version": "0.1.0",
+  "description": "Rebases a local fork branch onto its upstream branch, optionally also carrying the commits that exist only on a second upstream branch, without linearizing upstream history.",
+  "author": {
+    "name": "Koichi Shiraishi"
+  },
+  "homepage": "https://github.com/zchee/agent/tree/main/plugins/sync-upstream",
+  "repository": "https://github.com/zchee/agent",
+  "license": "Apache-2.0",
+  "keywords": [
+    "git",
+    "rebase",
+    "fork",
+    "upstream"
+  ]
+}
