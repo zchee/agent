@@ -169,7 +169,8 @@
     "superpowers@superpowers-marketplace": true,
     "codemender-security@codemender-security": true,
     "astryx@astryx": true,
-    "egm@egm": true
+    "egm@egm": true,
+    "skill-router@zchee-agent": true
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
@@ -344,6 +345,12 @@
       "source": {
         "source": "github",
         "repo": "google/elephant-goldfish-model"
+      }
+    },
+    "zchee-agent": {
+      "source": {
+        "source": "directory",
+        "path": "/Users/zchee/src/github.com/zchee/agent"
       }
     }
   },
