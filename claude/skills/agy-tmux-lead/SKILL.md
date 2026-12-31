@@ -44,6 +44,33 @@ repository, the pane's screen, and keystrokes you type into the pane.
   that name (checked in the installed binary on 2026-12-26), and `/teamwork`
   is the one its documentation lists beside the other two. Do not hold back
   because of agy's quota.
+- Every message also names the superpowers skill
+  (https://github.com/obra/superpowers) that agy must use for that piece of
+  work (the owner's rule since 2026-12-27). The slash command says how agy
+  splits the work; the skill says which procedure it follows. Sending without
+  a named skill is not your call either. Pick by the kind of message:
+
+  | The message | Skill to name |
+  |---|---|
+  | A new unit or a brief | `test-driven-development`; `verification-before-completion` before the freeze line |
+  | A finding sent back, a ruling on a review comment | `receiving-code-review` |
+  | A failing or unstable test, a result that does not fit | `systematic-debugging` |
+  | A go to land | `verification-before-completion`, then `finishing-a-development-branch` |
+  | A design or a plan to write | `brainstorming`, then `writing-plans` |
+  | A question about state | `verification-before-completion` |
+
+  Read a skill before you name it, because agy carries out its steps as
+  written. `verification-before-completion` wants the full check run fresh;
+  `finishing-a-development-branch` first runs the project's whole test suite,
+  then asks which of three options to take, then cleans up the worktree;
+  `brainstorming` asks its questions one at a time and waits. Put the answers
+  into the same message: which reads or checks count as the verification,
+  whether a local whole-suite run is wanted, which option is chosen, what
+  must not be removed. Without them agy stops on a question or starts a long
+  local run. A skill adds a procedure and replaces nothing: the independent
+  read, CI, the go bound to a head and the owner's decisions stay as they
+  are. The first time, check in agy's reply that it loaded the skill by that
+  name.
 - After the slash command, every message starts with its sender's role:
   `Lead (advisor).` (the owner's
   format since 2026-12-25; before that `Lead (Claude, advisor)`). The label
@@ -79,13 +106,14 @@ may go to the pull request's follow-ups without holding agy.
    When agy is already running, hand the brief over as a message in the pane
    instead; like every message it opens with the slash command (see
    "Sending a message"):
-   `/swarm Lead (advisor). ruling: read <BRIEF> completely and carry it out from "Read first".`
+   `/swarm Lead (advisor). ruling: read <BRIEF> completely and carry it out from "Read first". Use the superpowers skill test-driven-development for the unit and verification-before-completion before the freeze line: <which checks count, which runs are not wanted>.`
 2. The brief holds, in this order: the goal and done conditions that can be
    checked (pull request open, CI on the landing commit, replies posted, ledger
    line written); what to read first; the ledger rule (one line per claim,
    stop and completion, time from `date`); the units with their current state
    and what is unread or unverified; boundaries (what agy must never touch);
-   rules that exist nowhere else in the repository.
+   rules that exist nowhere else in the repository; the superpowers skills
+   agy must use, with the answers to what they ask.
 3. Make the last done condition "write the final report to the owner in the
    pane". Without it agy can end a run on a sentence that only announces the
    report.
@@ -300,11 +328,13 @@ agy is mid-task interrupts the task.
    has text there, wait.
 2. Compose one line: no newline inside (a newline submits early), the slash
    command first (`/swarm `, `/boost ` or `/teamwork `, chosen by the shape of
-   the work), then sender and kind
-   (`/swarm Lead (advisor). ruling: ...`), then the finding with its evidence (`file:line`, a commit, a
-   measured output), then the smallest correction. Look up every reference
-   you cite before sending; a wrong plan or issue number makes agy doubt the
-   rest.
+   the work), then sender and kind, then the finding with its evidence
+   (`file:line`, a commit, a measured output), then the smallest correction,
+   then the superpowers skill agy must use and the answers it will ask for
+   (see "Authority to type into the pane"):
+   `/swarm Lead (advisor). ruling: <finding and evidence>; <correction>. Use the superpowers skill <name>: <answers>.`
+   Look up every reference you cite before sending; a wrong plan or issue
+   number makes agy doubt the rest.
 3. Type it literally, then submit, then confirm:
 
 ```bash
