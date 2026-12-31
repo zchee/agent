@@ -16,7 +16,8 @@ The end state, for three branches resolved per run:
   `origin/main` that gets release-only commits after each release. Without EXTRA the sync replays
   LOCAL's own commits onto BASE and nothing else.
 
-Arguments for this run: `$ARGUMENTS`
+Arguments for this run: `$ARGUMENTS` (when unexpanded, take them from the user's request after any
+leading slash command).
 
 Pass them to `resolve.sh`. Positional arguments are `<base> [<extra>]`; flags pass through as written.
 Prose such as "rebase dev-dev onto origin/main, then origin/dev" names the two upstream branches in
@@ -42,9 +43,12 @@ named `upstream` (or `origin`).
 
 ## Inputs
 
+`<skill-dir>` below is the directory containing this `SKILL.md`; the snapshot `resolve.sh` writes
+records it as `SKILL_DIR` for later shell calls.
+
 ```sh
 git fetch --all --prune
-bash "${CLAUDE_SKILL_DIR}/resolve.sh" <arguments>
+bash "<skill-dir>/resolve.sh" <arguments>
 ```
 
 `resolve.sh` never rewrites a commit or a branch. It refuses, with exit 1, when tracked files are
@@ -91,11 +95,11 @@ step 1.
    expected. Resolve each stop by kind, then `git add` and `GIT_EDITOR=true git rebase --continue`:
    - **A JSON file holding an array of entries that both branches append to** (an authorization or
      changelog registry): do not trust rerere or a textual union, which once kept an entry the
-     release commit had deleted. Run
-     `node "${CLAUDE_SKILL_DIR}/json-merge3.mjs" <path> <array-field> <key-field>[,<key-field>...]`.
+     release commit had deleted. After sourcing the snapshot, run
+     `node "$SKILL_DIR/json-merge3.mjs" <path> <array-field> <key-field>[,<key-field>...]`.
    - **Source files in a squashed release commit**: a release branch is a snapshot of BASE, so BASE
      has usually moved past it. After sourcing the snapshot,
-     `bash "${CLAUDE_SKILL_DIR}/superseded.sh" "$BASE_SHA" "$EXTRA_SHA"` lists, per conflicted file,
+     `bash "$SKILL_DIR/superseded.sh" "$BASE_SHA" "$EXTRA_SHA"` lists, per conflicted file,
      the BASE commit (with its date) whose version equals the release's; resolve every file it finds
      with `git checkout --ours`. A file it does not find carries release-only content, and a hit far
      older than the release may be a deliberate restore: resolve those on their merits.

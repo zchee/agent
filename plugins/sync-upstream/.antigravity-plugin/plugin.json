@@ -1,0 +1,24 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "sync-upstream",
+  "displayName": "Sync Upstream",
+  "version": "0.1.0",
+  "description": "Rebases a local fork branch onto its upstream branch, optionally also carrying the commits that exist only on a second upstream branch, without linearizing upstream history.",
+  "suggestedPrompts": [
+    "Sync the current fork branch onto its upstream branch",
+    "Rebase this branch onto origin/dev and carry release commits from origin/main"
+  ],
+  "author": {
+    "name": "Koichi Shiraishi",
+    "url": "https://github.com/zchee"
+  },
+  "homepage": "https://github.com/zchee/agent/tree/main/plugins/sync-upstream",
+  "repository": "https://github.com/zchee/agent",
+  "license": "Apache-2.0",
+  "keywords": [
+    "git",
+    "rebase",
+    "fork",
+    "upstream"
+  ]
+}

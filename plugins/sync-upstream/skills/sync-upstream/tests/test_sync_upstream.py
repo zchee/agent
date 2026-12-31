@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
+PLUGIN_DIR = SKILL_DIR.parent.parent
 RESOLVE = SKILL_DIR / "resolve.sh"
 SUPERSEDED = SKILL_DIR / "superseded.sh"
 JSON_MERGE3 = SKILL_DIR / "json-merge3.mjs"
@@ -41,7 +42,7 @@ def skill_blocks(section: str) -> list[str]:
     body = text.split(f"\n## {section}\n", 1)[1].split("\n## ", 1)[0]
     blocks = re.findall(r"^( *)```sh\n(.*?)^\1```$", body, flags=re.S | re.M)
     return [
-        "\n".join(line[len(indent) :] for line in code.splitlines()).replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR))
+        "\n".join(line[len(indent) :] for line in code.splitlines()).replace("<skill-dir>", str(SKILL_DIR))
         for indent, code in blocks
     ]
 
@@ -622,3 +623,22 @@ def test_skill_blocks_are_the_four_steps() -> None:
     assert "NEW_BASE=" in RECORD_BLOCK
     assert not re.search(r"\$\d", (SKILL_DIR / "SKILL.md").read_text()), "Claude Code would substitute $<digit>"
     assert shutil.which("node"), "json-merge3.mjs needs node"
+
+
+def test_plugin_manifests_and_host_agnostic_skill_doc() -> None:
+    skill_text = (SKILL_DIR / "SKILL.md").read_text()
+    assert "CLAUDE_SKILL_DIR" not in skill_text
+    assert f'"{SKILL_DIR}/resolve.sh"' in skill_blocks("Inputs")[0]
+    assert '"$SKILL_DIR/json-merge3.mjs"' in skill_text
+    assert '"$SKILL_DIR/superseded.sh"' in skill_text
+
+    claude_path = PLUGIN_DIR / ".claude-plugin" / "plugin.json"
+    agy_path = PLUGIN_DIR / ".antigravity-plugin" / "plugin.json"
+    assert claude_path.is_file()
+    assert agy_path.is_file()
+    claude = json.loads(claude_path.read_text())
+    agy = json.loads(agy_path.read_text())
+    assert isinstance(claude, dict) and isinstance(agy, dict)
+    assert claude["name"] == "sync-upstream"
+    for field_name in ("name", "version", "description", "license"):
+        assert agy[field_name] == claude[field_name], f"manifest mismatch on {field_name}"
