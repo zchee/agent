@@ -233,12 +233,41 @@ COMMANDS = [
 ]
 
 
+MARK = "\x1b[94m>\x1b[39m"
+
+
+def user_row(text: str) -> str:
+    """A user message as agy draws it in the history: bold blue, with the mark."""
+    return f"\x1b[1m\x1b[34m> {text}\x1b[0m"
+
+
 @dataclass
 class FakeTmux:
-    """Stands in for the tmux command: panes with a command, a directory, a screen."""
+    """Stands in for the tmux command.
 
-    panes: dict[str, dict[str, str]] = field(default_factory=dict)
+    A pane has a command and a directory, and either a fixed `screen` or a model
+    of agy's screen: `history` rows, then the input box holding `draft` (or a dim
+    `placeholder`) with any `below` rows under it, or the rows of a `dialog` in
+    place of the box. Typed keys go
+    to the draft; Enter moves the draft into the history unless `ignore_enter`
+    still has a count.
+    """
+
+    panes: dict[str, dict] = field(default_factory=dict)
     calls: list[tuple[str, ...]] = field(default_factory=list)
+
+    def render(self, pane: dict) -> str:
+        """The pane's visible screen, with the colours agy uses."""
+        if "screen" in pane:
+            return pane["screen"]
+        rows = list(pane.get("history", []))
+        if pane.get("dialog"):
+            rows += pane["dialog"]
+        else:
+            draft, hint = pane.get("draft", ""), pane.get("placeholder", "")
+            tail = f" {draft}" if draft else f" \x1b[90m{hint}\x1b[39m" if hint else ""
+            rows += [RULE * 2, MARK + tail, RULE * 2, *pane.get("below", [])]
+        return "\n".join([*rows, "? for shortcuts      \u25cf 1 active"])
 
     def __call__(self, socket_name: str, *arguments: str) -> tuple[int, str]:
         self.calls.append((socket_name, *arguments))
@@ -248,12 +277,33 @@ class FakeTmux:
         if arguments[0] == "display-message":
             return 0, f"{pane['command']}\t{pane['path']}\n"
         if arguments[0] == "capture-pane":
-            return 0, pane["screen"]
+            return 0, self.render(pane)
+        if arguments[0] == "send-keys" and "-l" in arguments:
+            pane["draft"] = pane.get("draft", "") + arguments[-1]
+            return 0, ""
+        if arguments[0] == "send-keys" and arguments[-1] == "Enter":
+            if pane.get("ignore_enter", 0) > 0:
+                pane["ignore_enter"] -= 1
+            elif pane.get("draft"):
+                pane.setdefault("history", []).append(user_row(pane.pop("draft")))
+            return 0, ""
         return 1, ""
 
     def verbs(self) -> list[str]:
         """The tmux subcommands that were run, in order."""
         return [call[1] for call in self.calls]
+
+    def typed(self) -> list[str]:
+        """Every text typed literally into a pane."""
+        return [
+            call[-1] for call in self.calls if call[1] == "send-keys" and "-l" in call
+        ]
+
+    def enters(self) -> int:
+        """How many times Enter was pressed."""
+        return sum(
+            call[1] == "send-keys" and call[-1] == "Enter" for call in self.calls
+        )
 
 
 @dataclass
@@ -339,6 +389,18 @@ class Env:
         """Bodies of the send requests the server received."""
         return self.fake.bodies("SendUserCascadeMessage")
 
+    def live_pane(self) -> dict:
+        """Switch the pane from a fixed screen to the modelled, typeable one."""
+        pane = self.tmux.panes["lead:0"]
+        pane.pop("screen", None)
+        pane["history"] = [
+            user_row("Owner asks for the feature."),
+            "  Working on it.",
+            RULE,
+            user_row("Lead (advisor). advice: check the lock order."),
+        ]
+        return pane
+
     def message_file(self, text: str) -> str:
         """Write a message body to a file and return its path."""
         path = self.ledger.parent / "message.txt"
@@ -389,6 +451,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     monkeypatch.setattr(al, "tmux", result.tmux)
     monkeypatch.setattr(al, "CONFIRM_SECONDS", 0.4)
     monkeypatch.setattr(al, "CONFIRM_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(al, "TYPE_SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(al, "KEYS_CONFIRM_SECONDS", 0.4)
+    monkeypatch.setattr(al, "KEYS_POLL_SECONDS", 0.05)
     result.write_daemon()
     yield result
     fake.stop()
@@ -1728,6 +1793,7 @@ def test_send_to_an_unbound_ledger_sends_nothing(
 
     assert code == al.EXIT_BINDING
     assert env.fake.requests == []
+    assert env.tmux.calls == []
 
 
 def test_send_uses_the_binding_of_the_named_ledger_only(
@@ -1961,3 +2027,509 @@ def test_status_counts_queued_lead_messages(
 
     assert "queued lead messages: 1" in queued
     assert "queued lead messages: 0" in done
+
+
+# --- reading agy's screen ---------------------------------------------------------------
+
+
+def test_local_slash_command_on_screen_is_not_evidence_of_another_conversation() -> (
+    None
+):
+    screen = screen_of(
+        "> Owner asks for the feature.",
+        "  Working on it.",
+        "> /add-dir /some/long/path/to/another/checkout/of/the/project",
+    )
+
+    assert al.match_screen(screen, STEPS) == "match"
+
+
+def test_unknown_slash_message_does_not_hide_an_older_foreign_message() -> None:
+    screen = screen_of(
+        "> Please review the migration script instead.",
+        "> /boost Lead (advisor). ruling: something sent to another conversation.",
+    )
+
+    assert al.match_screen(screen, STEPS) == "mismatch"
+
+
+def test_strip_ansi_removes_colours_and_links() -> None:
+    raw = "\x1b[1m\x1b[34m> hi\x1b[0m \x1b]8;;https://example.test\x07link\x1b]8;;\x07 \x1b[38;5;64mx"
+
+    assert al.strip_ansi(raw) == "> hi link x"
+
+
+TRUST_DIALOG = """Do you trust the contents of this project?
+\x1b[94m> Yes, I trust this folder\x1b[39m
+  No, exit
+  \u2191/\u2193 navigate \u00b7 enter confirm
+? for shortcuts"""
+QUESTION_DIALOG = f"""{user_row("ask me something")}
+Question
+{RULE * 2}
+Question 1/1: Pick a letter
+\x1b[94m> 1. A\x1b[39m
+  2. B
+  \u2191/\u2193 navigate \u00b7 enter select \u00b7 esc skip
+? for shortcuts"""
+SETTINGS_SCREEN = f"""{user_row("an earlier request")}
+  its reply
+{RULE * 2}
+{MARK}
+{RULE * 2}
+Settings
+  Search:
+          {RULE[:20]}
+\x1b[94m> Agent Mode\x1b[39m                   accept-edits
+  Shared Server                auto-start
+  [1-18 of 28 items]
+Keyboard: \u2191/\u2193 navigate  enter select  esc clear search/exit
+? for shortcuts"""
+REWIND_HINT = f"""  reply text
+{RULE * 2}
+{MARK}
+{RULE * 2}
+  press esc again to browse or rewind
+? for shortcuts"""
+NO_STATUS_BAR = f"""  reply text
+{RULE * 2}
+{MARK}
+{RULE * 2}"""
+
+
+def boxed(row: str) -> str:
+    """A screen whose input box holds `row`."""
+    return "\n".join(
+        ["  reply text", RULE * 2, row, RULE * 2 + " ctx 4% " + RULE, "? for shortcuts"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("screen", "expected"),
+    [
+        (boxed(MARK), "empty"),
+        (boxed(MARK + " "), "empty"),
+        (
+            boxed(
+                MARK + " \x1b[90mAccept-edits mode: file edits auto-approved\x1b[39m"
+            ),
+            "empty",
+        ),
+        (boxed(MARK + " draft the owner is typing"), "text"),
+        (boxed(MARK + " \x1b[90mhint\x1b[39m x"), "text"),
+        (boxed(MARK + " \x1b[38;5;90mcoloured, not a hint\x1b[39m"), "text"),
+        (boxed(MARK + " \x1b[90m\x1b[1mhint\x1b[0m typed after reset"), "text"),
+        (boxed("> plain draft without colours"), "text"),
+        (boxed(">"), "empty"),
+        (TRUST_DIALOG, "absent"),
+        (QUESTION_DIALOG, "absent"),
+        (SETTINGS_SCREEN, "absent"),
+        (REWIND_HINT, "absent"),
+        (NO_STATUS_BAR, "empty"),
+        ("", "absent"),
+        (user_row("only a history row") + "\n? for shortcuts", "absent"),
+    ],
+)
+def test_input_box_state(screen: str, expected: str) -> None:
+    assert al.input_box(screen) == expected
+
+
+def test_history_rows_with_colours_still_match(env: Env) -> None:
+    pane = env.live_pane()
+
+    view = al.read_pane("lead:0", "")
+
+    assert view is not None
+    assert "\x1b" not in view.screen
+    assert al.match_screen(view.screen, STEPS) == "match"
+    assert al.input_box(view.raw) == "empty"
+    assert pane["history"][0].startswith("\x1b")
+
+
+# --- send over send-keys, and when it may be used -------------------------------------------
+
+LINE = "/boost Lead (advisor). ruling: check the lock order"
+
+
+def no_rpc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the lock check fail, as for a conversation a standalone agy holds."""
+    monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid() + 1])
+
+
+def test_send_falls_back_to_the_pane_when_rpc_is_not_usable(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    reason = "a standalone agy holds this conversation, not the shared server"
+    assert out.splitlines() == [
+        f"transport: send-keys (RPC is not usable ({reason}))",
+        "typed",
+    ]
+    assert env.tmux.typed() == [LINE]
+    assert env.tmux.enters() == 1
+    assert env.fake.requests == []
+
+
+def test_typed_line_is_the_slash_command_plus_the_text_rpc_would_send(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    run(capsys, *send_args(env, "one finding"))
+    over_rpc = env.sends()[0]["items"][1]["text"]
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    run(capsys, *send_args(env, "one finding"), "--pane", "lead:0")
+
+    assert env.tmux.typed() == ["/boost" + over_rpc]
+
+
+def test_keys_are_typed_literally_then_entered(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    run(capsys, *send_args(env), "--pane", "lead:0")
+
+    keys = [call[1:] for call in env.tmux.calls if call[1] == "send-keys"]
+    assert keys == [
+        ("send-keys", "-t", "lead:0", "-l", LINE),
+        ("send-keys", "-t", "lead:0", "Enter"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "invalid_argument",
+        "unimplemented",
+    ],
+)
+def test_rejected_send_falls_back_to_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str], code: str
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.send_result = (400, {"code": code})
+
+    status, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert status == 0
+    assert out.splitlines()[-1] == "typed"
+    assert len(env.sends()) == 1
+    assert env.tmux.typed() == [LINE]
+
+
+def test_refused_connection_on_send_falls_back_to_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.live_pane()
+
+    def stop_then_fail(body: dict) -> object:
+        env.fake.stop()
+        return {"commands": COMMANDS}
+
+    env.fake.unary["GetSlashCommands"] = stop_then_fail
+
+    status, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert status == 0
+    assert out.splitlines()[-1] == "typed"
+    assert env.sends() == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        (500, {"code": "internal"}),
+        (500, {"code": "unknown"}),
+        (503, {"code": "unavailable"}),
+        (504, {"code": "deadline_exceeded"}),
+        (500, {"code": "brand_new_code"}),
+        (502, b"<html>"),
+        (200, b"not json"),
+    ],
+)
+def test_uncertain_send_never_falls_back_to_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str], response: tuple
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.send_result = response
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert len(env.sends()) == 1
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_unconfirmed_send_never_falls_back_to_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.send_mode = "drop"
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_stale_binding_never_falls_back_to_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    pane["history"] = [user_row("A request that belongs to some other conversation.")]
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_BINDING
+    assert env.sends() == []
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_same_message_still_pending_is_not_typed_either(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_NOT_SENT
+    assert "still queued" in err
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def keys_refusal(env: Env, change: str) -> list[str]:
+    """Arrange one reason for the send-keys path to refuse; return extra arguments."""
+    pane = env.live_pane()
+    extra: list[str] = []
+    if change == "not-agy":
+        pane["command"] = "zsh"
+    elif change == "draft":
+        pane["draft"] = "the owner is typing"
+    elif change == "dialog":
+        pane["dialog"] = ["Question 1/1: Pick", "\x1b[94m> 1. A\x1b[39m", "  2. B"]
+    elif change == "settings":
+        pane["below"] = ["Settings", "  Search:", "Keyboard: \u2191/\u2193 navigate"]
+    elif change == "gone":
+        env.tmux.panes.clear()
+    elif change == "interrupt":
+        extra = ["--when", "next"]
+    return extra
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("not-agy", "not running agy"),
+        ("draft", "input line is not empty"),
+        ("dialog", "input box is not visible"),
+        ("settings", "input box is not visible"),
+        ("gone", "could not be read"),
+        ("interrupt", "cannot interrupt"),
+    ],
+)
+def test_send_keys_types_nothing_unless_every_condition_holds(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    expected: str,
+) -> None:
+    env.bind()
+    extra = keys_refusal(env, change)
+    no_rpc(monkeypatch)
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0", *extra)
+
+    assert code == al.EXIT_NOT_SENT
+    assert expected in err
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_send_keys_refuses_a_multi_line_body(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    code, _, err = run(capsys, *send_args(env, "first\nsecond"), "--pane", "lead:0")
+
+    assert code == al.EXIT_NOT_SENT
+    assert "one line" in err
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_placeholder_in_the_input_box_does_not_block_typing(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()["placeholder"] = "Accept-edits mode: file edits auto-approved"
+    no_rpc(monkeypatch)
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert env.tmux.typed() == [LINE]
+
+
+def test_enter_is_pressed_once_more_and_the_text_is_never_retyped(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()["ignore_enter"] = 1
+    no_rpc(monkeypatch)
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert out.splitlines()[-1] == "typed"
+    assert env.tmux.typed() == [LINE]
+    assert env.tmux.enters() == 2
+
+
+def test_text_that_stays_in_the_input_line_is_reported_as_uncertain(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()["ignore_enter"] = 99
+    no_rpc(monkeypatch)
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert "do not retype" in err
+    assert env.tmux.typed() == [LINE]
+    assert env.tmux.enters() == 2
+
+
+def test_unbound_ledger_with_a_pane_uses_send_keys(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.live_pane()
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert out.splitlines()[0].startswith(
+        "transport: send-keys (this ledger is not bound"
+    )
+    assert env.tmux.typed() == [LINE]
+    assert env.fake.requests == []
+
+
+def test_unbound_send_uses_the_given_tmux_socket(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.live_pane()
+
+    run(capsys, *send_args(env), "--pane", "lead:0", "--tmux-socket", "scratch")
+
+    assert {call[0] for call in env.tmux.calls} == {"scratch"}
+
+
+def test_pane_other_than_the_bound_one_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.tmux.panes["other:1"] = dict(env.tmux.panes["lead:0"])
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "other:1")
+
+    assert code == al.EXIT_BINDING
+    assert "not the pane" in err
+    assert env.fake.requests == []
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+@pytest.mark.parametrize("pane", ["a b", "x;y", ""])
+def test_send_rejects_a_pane_name_tmux_could_misread(
+    env: Env, capsys: pytest.CaptureFixture[str], pane: str
+) -> None:
+    code, _, _ = run(capsys, *send_args(env), "--pane", pane)
+
+    assert code != 0
+    assert env.tmux.calls == []
+
+
+def test_send_keys_record_names_the_transport_and_holds_no_text(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    run(capsys, *send_args(env, "private detail here"), "--pane", "lead:0")
+
+    raw = (env.state / "sends.jsonl").read_text(encoding="utf-8")
+    record = json.loads(raw)
+    assert (record["transport"], record["result"]) == ("send-keys", "typed")
+    assert "private detail" not in raw
+    assert TOKEN not in raw
+
+
+def test_rpc_record_names_its_transport(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    run(capsys, *send_args(env))
+
+    record = json.loads((env.state / "sends.jsonl").read_text(encoding="utf-8"))
+    assert record["transport"] == "rpc"
+
+
+def test_trailing_semicolon_is_escaped_for_tmux(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+
+    run(capsys, *send_args(env, "run make test;"), "--pane", "lead:0")
+
+    assert env.tmux.typed() == ["/boost Lead (advisor). ruling: run make test\\;"]
+
+
+def test_failed_typing_is_uncertain_and_enter_is_not_pressed(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+    real = env.tmux
+
+    def failing(socket_name: str, *arguments: str) -> tuple[int, str]:
+        if arguments[0] == "send-keys":
+            real.calls.append((socket_name, *arguments))
+            return 1, ""
+        return real(socket_name, *arguments)
+
+    monkeypatch.setattr(al, "tmux", failing)
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert real.enters() == 0

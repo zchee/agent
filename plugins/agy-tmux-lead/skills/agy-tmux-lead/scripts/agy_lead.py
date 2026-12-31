@@ -114,6 +114,9 @@ CONFIRM_POLL_SECONDS = 0.5
 SNAPSHOT_TIMEOUT_SECONDS = 3.0
 UNCONFIRMED_HOLD_SECONDS = 600.0
 TMUX_TIMEOUT_S = 10.0
+TYPE_SETTLE_SECONDS = 1.0
+KEYS_CONFIRM_SECONDS = 8.0
+KEYS_POLL_SECONDS = 0.5
 # Steps read to compare a conversation with a pane, and how many of the newest
 # text-bearing ones may identify it by agent text.
 MATCH_WINDOW_STEPS = 200
@@ -134,6 +137,9 @@ BUILD_FIELD_RE = re.compile(r"[\w.+-]{1,64}\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 LEAD_TEXT_RE = re.compile(r"(?:/[\w-]+\s+)?Lead \(advisor\)\.\s")
 SLASH_PREFIX_RE = re.compile(r"/[\w-]+\s+")
+ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+SGR_RE = re.compile(r"(\x1b\[[0-9;]*m)")
+RULE_PREFIX = "\u2500" * 10
 PANE_RE = re.compile(r"[\w.:%@$+][\w.:%@$+-]{0,127}\Z")
 SOCKET_RE = re.compile(r"[\w.+][\w.+-]{0,63}\Z")
 
@@ -175,6 +181,7 @@ class NotSent(LeadError):
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"not sent: {reason}", EXIT_NOT_SENT)
+        self.reason = reason
 
 
 class StreamSilent(LeadError):
@@ -886,11 +893,21 @@ def tmux(socket_name: str, *arguments: str) -> tuple[int, str]:
 
 @dataclass(frozen=True)
 class PaneView:
-    """What a tmux pane runs, where, and what its visible screen shows."""
+    """What a tmux pane runs, where, and what its visible screen shows.
+
+    `screen` is the text; `raw` keeps the colour sequences, which are the only way
+    to tell a placeholder in agy's input box from text someone typed.
+    """
 
     command: str
     path: str
     screen: str
+    raw: str
+
+
+def strip_ansi(text: str) -> str:
+    """Remove terminal colour and hyperlink sequences."""
+    return ANSI_RE.sub("", text)
 
 
 def read_pane(pane: str, socket_name: str) -> PaneView | None:
@@ -906,8 +923,74 @@ def read_pane(pane: str, socket_name: str) -> PaneView | None:
     if code != 0:
         return None
     command, _, path = facts.rstrip("\n").partition("\t")
-    code, screen = tmux(socket_name, "capture-pane", "-p", "-J", "-t", pane)
-    return PaneView(command, path, screen) if code == 0 else None
+    code, raw = tmux(socket_name, "capture-pane", "-p", "-e", "-J", "-t", pane)
+    return PaneView(command, path, strip_ansi(raw), raw) if code == 0 else None
+
+
+def _colours_only(row: str) -> str:
+    """Drop every terminal sequence except colour changes."""
+    return ANSI_RE.sub(
+        lambda found: found.group() if found.group().endswith("m") else "", row
+    )
+
+
+def _typed_in(row: str) -> bool:
+    """Whether an input-box row holds typed text, as opposed to a dim placeholder."""
+    dim = marked = False
+    for token in SGR_RE.split(_colours_only(row)):
+        if token.startswith("\x1b["):
+            codes = token[2:-1].split(";")
+            position = 0
+            while position < len(codes):
+                code = codes[position]
+                if code in ("38", "48"):
+                    extended = codes[position + 1 : position + 2]
+                    position += 4 if extended == ["2"] else 2
+                    dim = dim and code != "38"
+                elif code == "90":
+                    dim = True
+                elif code in ("", "0", "39") or (
+                    code.isdigit() and (30 <= int(code) <= 37 or 91 <= int(code) <= 97)
+                ):
+                    dim = False
+                position += 1
+            continue
+        for character in token:
+            if character.isspace():
+                continue
+            if not marked and character == USER_MARK[0]:
+                marked = True
+            elif not dim:
+                return True
+    return False
+
+
+def input_box(raw_screen: str) -> str:
+    """The state of agy's input box on a captured screen.
+
+    The box is a marked row between two rule rows, with at most the status bar
+    below it. A question or the trust prompt takes the box's place, and the
+    settings screen opens underneath a box that no longer has the focus; in both
+    cases Enter would answer something else, so the box counts as absent.
+
+    Returns:
+        "empty" (nothing typed; a placeholder may show), "text" or "absent".
+    """
+    rows = [row for row in raw_screen.splitlines() if strip_ansi(row).strip()]
+    plain = [strip_ansi(row).rstrip() for row in rows]
+    for index in (len(plain) - 2, len(plain) - 3):
+        if index < 1:
+            continue
+        marked = plain[index] == USER_MARK.rstrip() or plain[index].startswith(
+            USER_MARK
+        )
+        between = all(
+            plain[near].strip().startswith(RULE_PREFIX)
+            for near in (index - 1, index + 1)
+        )
+        if marked and between:
+            return "text" if _typed_in(rows[index]) else "empty"
+    return "absent"
 
 
 def squash(text: str) -> str:
@@ -919,19 +1002,26 @@ def squash(text: str) -> str:
     return "".join(ch for ch in text.lower() if ch.isalnum())
 
 
-def visible_user_messages(screen: str) -> list[str]:
+def visible_user_messages(screen: str) -> list[tuple[str, bool]]:
     """First rows of the user messages a screen shows, oldest first.
 
-    agy marks a user message and its input box the same way; the input box is the
-    last marked row, so that one is left out. A leading slash command is dropped,
-    because the conversation records it apart from the text.
+    agy marks a user message, a selected dialog option and its input box the same
+    way; the last marked row is the box or the option, so it is left out.
+
+    Returns:
+        (text, slashed) pairs. `slashed` rows began with a slash command, which is
+        dropped from the text: the conversation records it apart from the message,
+        and commands that agy handles itself are shown but never become steps.
     """
     marked = [
         line[len(USER_MARK) :]
         for line in screen.splitlines()
         if line.startswith(USER_MARK)
     ]
-    return [SLASH_PREFIX_RE.sub("", text, count=1) for text in marked[:-1]]
+    return [
+        (SLASH_PREFIX_RE.sub("", text, count=1), text.startswith("/"))
+        for text in marked[:-1]
+    ]
 
 
 def _step_text(step: dict[str, object]) -> str:
@@ -964,23 +1054,28 @@ def match_screen(screen: str, steps: list[dict[str, object]]) -> str:
 
     The pane has no scrollback, so the last user message is often gone. The newest
     user message that is still visible decides when there is one: it must be a
-    message of this conversation. Otherwise recent agent text has to be visible.
+    message of this conversation. A row that began with a slash command and is
+    unknown decides nothing, because it may be a command agy handled itself.
+    Otherwise recent agent text has to be visible.
 
     Returns:
         "match", "mismatch" (the screen shows a user message this conversation
         does not have) or "undecidable" (nothing on the screen identifies it).
     """
-    shown = [squash(text) for text in visible_user_messages(screen)]
-    shown = [text for text in shown if len(text) >= MIN_FRAGMENT_CHARS]
-    if shown:
-        newest = shown[-1]
-        for step in steps:
-            if "userInput" not in step:
-                continue
-            said = squash(SLASH_PREFIX_RE.sub("", _step_text(step), count=1))
-            if len(said) >= MIN_FRAGMENT_CHARS and (newest in said or said in newest):
-                return "match"
-        return "mismatch"
+    said = [
+        squash(SLASH_PREFIX_RE.sub("", _step_text(step), count=1))
+        for step in steps
+        if "userInput" in step
+    ]
+    said = [text for text in said if len(text) >= MIN_FRAGMENT_CHARS]
+    for text, slashed in reversed(visible_user_messages(screen)):
+        shown = squash(text)
+        if len(shown) < MIN_FRAGMENT_CHARS:
+            continue
+        if any(shown in message or message in shown for message in said):
+            return "match"
+        if not slashed:
+            return "mismatch"
     flat = squash(screen)
     if any(piece in flat for piece in _recent_fragments(steps)):
         return "match"
@@ -1181,17 +1276,20 @@ def slash_command_info(session: Session, name: str) -> dict[str, object]:
     raise LeadError(f"not sent: agy does not offer /{name} in this conversation")
 
 
-def record_send(session: Session, args: argparse.Namespace, entry: PendingSend) -> None:
+def record_send(
+    conversation: str, args: argparse.Namespace, entry: PendingSend, transport: str
+) -> None:
     """Append one line about a send: facts and a hash, never the text."""
     line = json.dumps(
         {
             "time": utc_now(),
-            "conversation": session.binding.conversation,
+            "transport": transport,
+            "conversation": conversation,
             "kind": args.kind,
             "slash": args.slash,
             "when": args.when,
             "sha256": entry.sha256,
-            "id": entry.id,
+            "id": entry.id or None,
             "result": entry.state,
             "step": entry.steps_before if entry.state == "processed" else None,
         }
@@ -1276,7 +1374,7 @@ def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
         failure = str(error)
     else:
         confirm_send(session, entry)
-    record_send(session, args, entry)
+    record_send(binding.conversation, args, entry, "rpc")
     if entry.state == "processed":
         emit(f"accepted step={entry.steps_before}")
         return EXIT_OK
@@ -1322,11 +1420,115 @@ def cmd_bind(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def send_over_keys(
+    pane: str, socket_name: str, args: argparse.Namespace, text: str, why: str
+) -> PendingSend:
+    """Type the message into agy's pane when that cannot do harm.
+
+    Nothing is typed unless the pane runs agy and shows an empty input box, the
+    message is one line, and no interruption was asked for: typed text cannot
+    interrupt a turn, a newline would submit early, and Enter in a dialog answers
+    the dialog. The text is typed once; a stuck line gets one more Enter only.
+
+    Returns:
+        The send, with state "typed" or "typed-unconfirmed".
+
+    Raises:
+        LeadError: A condition does not hold; nothing was typed.
+    """
+    if args.when == "next":
+        raise LeadError(f"not sent: send-keys cannot interrupt a running turn ({why})")
+    if "\n" in text:
+        raise LeadError(f"not sent: only one line can be typed into the pane ({why})")
+    view = read_pane(pane, socket_name)
+    if view is None:
+        raise LeadError("not sent: the pane could not be read")
+    if view.command != "agy":
+        raise LeadError("not sent: the pane is not running agy")
+    box = input_box(view.raw)
+    if box == "absent":
+        raise LeadError(
+            "not sent: agy's input box is not visible (a dialog may be open)"
+        )
+    if box == "text":
+        raise LeadError("not sent: the input line is not empty")
+    emit(f"transport: send-keys ({why})")
+    line = f"/{args.slash} {text}"
+    # tmux reads a trailing semicolon of an argument as a command separator.
+    typed = line[:-1] + "\\;" if line.endswith(";") else line
+    entry = PendingSend(
+        "",
+        hashlib.sha256(text.encode()).hexdigest(),
+        time.time(),
+        0,
+        "typed-unconfirmed",
+    )
+    code, _ = tmux(socket_name, "send-keys", "-t", pane, "-l", typed)
+    if code != 0:
+        return entry
+    time.sleep(TYPE_SETTLE_SECONDS)
+    tmux(socket_name, "send-keys", "-t", pane, "Enter")
+    needle = squash(text)[:MAX_FRAGMENT_CHARS]
+    started = time.monotonic()
+    pressed_again = False
+    while time.monotonic() - started < KEYS_CONFIRM_SECONDS:
+        time.sleep(KEYS_POLL_SECONDS)
+        after = read_pane(pane, socket_name)
+        state = input_box(after.raw) if after else "absent"
+        if after and state == "empty" and needle in squash(after.screen):
+            entry.state = "typed"
+            break
+        halfway = time.monotonic() - started >= KEYS_CONFIRM_SECONDS / 2
+        if state == "text" and halfway and not pressed_again:
+            tmux(socket_name, "send-keys", "-t", pane, "Enter")
+            pressed_again = True
+    return entry
+
+
 def cmd_send(args: argparse.Namespace) -> int:
-    """Send one labelled message that opens with a slash command."""
+    """Send one labelled message that opens with a slash command.
+
+    RPC is used when every check passes. The pane is typed into only when
+    `--pane` is given and RPC certainly delivered nothing.
+    """
     text = compose(args.kind, read_body(args.text_file))
-    session = open_session(load_binding(Path(args.ledger)))
-    return send_over_rpc(session, args, text)
+    pane, socket_name = args.pane, args.tmux_socket
+    if pane is not None and not PANE_RE.match(pane):
+        raise LeadError("not sent: that is not a tmux pane target")
+    if socket_name and not SOCKET_RE.match(socket_name):
+        raise LeadError("not sent: that is not a tmux socket name")
+    conversation = ""
+    try:
+        binding = load_binding(Path(args.ledger))
+    except LeadError:
+        if pane is None:
+            raise
+        why = "this ledger is not bound to a conversation"
+    else:
+        if pane is not None and pane != binding.pane:
+            raise LeadError(
+                "not sent: --pane is not the pane this ledger was bound to",
+                EXIT_BINDING,
+            )
+        conversation, socket_name = binding.conversation, binding.tmux_socket
+        try:
+            return send_over_rpc(open_session(binding), args, text)
+        except NotSent as blocked:
+            if pane is None:
+                raise
+            why = blocked.reason
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if any(entry.sha256 == digest for entry in binding.pending):
+            raise LeadError("not sent: the same message is still queued or unconfirmed")
+    entry = send_over_keys(pane, socket_name, args, text, why)
+    record_send(conversation, args, entry, "send-keys")
+    if entry.state != "typed":
+        raise LeadError(
+            "typed, but the pane does not confirm it; do not retype, read the pane",
+            EXIT_UNCERTAIN,
+        )
+    emit("typed")
+    return EXIT_OK
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1413,6 +1615,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="idle: after the running turn (default); next: at agy's next step",
     )
     send.add_argument("--text-file", required=True, help='message body; "-" is stdin')
+    send.add_argument(
+        "--pane",
+        help="agy's pane; allows typing the message there when RPC delivered nothing",
+    )
+    send.add_argument(
+        "--tmux-socket", default="", help="tmux socket for an unbound send"
+    )
     send.set_defaults(run=cmd_send)
     return parser
 
