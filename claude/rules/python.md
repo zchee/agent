@@ -148,7 +148,7 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 ## Tools
 
 - Use Ruff for code formatting and linting (replaces Black, isort, flake8)
-- Use mypy for static type checking
+- Use ty for static type checking
 - Use `uv` for package management (faster alternative to pip)
 - Use pytest for testing
 
@@ -159,7 +159,7 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
 ## Before Committing
 
 - [ ] All tests pass
-- [ ] Type checking passes (mypy)
+- [ ] Type checking passes (ty)
 - [ ] Code formatter and linter pass (Ruff)
 - [ ] All functions have docstrings and type hints
 - [ ] No commented-out code or debug statements
