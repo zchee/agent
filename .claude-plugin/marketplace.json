@@ -1,0 +1,22 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-marketplace.json",
+  "name": "zchee-agent",
+  "description": "Claude Code plugins maintained in zchee/agent.",
+  "owner": {
+    "name": "Koichi Shiraishi",
+    "url": "https://github.com/zchee"
+  },
+  "plugins": [
+    {
+      "name": "skill-router",
+      "source": "./plugins/skill-router",
+      "description": "Routes an engineering request to the single best-matching installed skill, or to none.",
+      "category": "productivity",
+      "tags": [
+        "skills",
+        "routing",
+        "context"
+      ]
+    }
+  ]
+}
