@@ -1,6 +1,7 @@
 # skill-router
 
-A skill router for [Claude Code](https://code.claude.com/). Given an engineering
+A skill router for [Claude Code](https://code.claude.com/) and
+[Google Antigravity](https://antigravity.google/) (`agy`). Given an engineering
 request, it asks [Jev](https://docs.typesafe.ai/) (TypeSafe's System One model)
 which installed skill directly matches, and reports that skill with a confidence
 score. The agent loads the skill only at 70% confidence or more; otherwise it
@@ -100,9 +101,12 @@ group go to the verify request, which picks the final winner.
   for Vertex AI, a Google Cloud project allowlisted for the Decisions API
   preview and `gcloud` logged in to an account with `aiplatform.endpoints.predict`
   on it
-- Claude Code, for the skill itself and for automatic mode
+- Claude Code or Google Antigravity (`agy`), for the skill itself and for
+  automatic mode
 
 ## Installation
+
+### Claude Code
 
 The skill ships as a Claude Code plugin in the `zchee-agent` marketplace, whose
 manifest is `.claude-plugin/marketplace.json` at the root of the
@@ -119,7 +123,40 @@ claude plugin marketplace add /path/to/agent
 claude plugin install skill-router@zchee-agent
 ```
 
-Then run the one-time setup, from the root of a checkout:
+Start a new Claude Code session to see the skill as
+`/skill-router:skill-router`.
+
+### Antigravity (`agy`)
+
+Antigravity does not use custom local `marketplace.json` catalogs; it registers
+plugin directories with `plugins.json`. To load only `skill-router` from a
+checkout of [zchee/agent](https://github.com/zchee/agent), add `.agents/plugins.json`
+in a workspace (or `~/.gemini/config/plugins.json` globally):
+
+```json
+{
+  "entries": [
+    {
+      "path": "plugins",
+      "include_only": [
+        "skill-router"
+      ]
+    }
+  ]
+}
+```
+
+Or install the plugin directory directly:
+
+```bash
+agy plugin install /path/to/agent/plugins/skill-router
+```
+
+In Antigravity, the skill is invoked as `/skill-router`.
+
+### One-time setup
+
+Run the one-time setup from the root of a checkout (pass `--host agy` if needed):
 
 ```bash
 python3 plugins/skill-router/skills/skill-router/scripts/skill_router.py setup
@@ -133,15 +170,20 @@ path for the hook and for the commands below), scans the installed skills,
 writes the index, creates the validation cases, and prints whether automatic
 routing is on. It never enables automatic routing.
 
-Start a new Claude Code session to see the skill as
-`/skill-router:skill-router`.
-
 ### Completing the index
 
-The scan reads skills that exist as files: personal skills and commands
-(`~/.claude/skills`, `~/.claude/commands`), project ones (`.claude/skills`,
-`.claude/commands`), and the skills and commands of enabled plugins. Skills with
-`disable-model-invocation: true` are skipped.
+On Claude Code, the scan reads skills that exist as files: personal skills and
+commands (`~/.claude/skills`, `~/.claude/commands`), project ones
+(`.claude/skills`, `.claude/commands`), and the skills and commands of enabled
+plugins. Skills with `disable-model-invocation: true` are skipped.
+
+On Antigravity, the scan reads workspace `.agents/skills`, `.agents/skills.json`,
+`.agents/plugins`, and `.agents/plugins.json` (plus `.agent`, `_agents`, and
+`_agent`), along with `~/.gemini/config/skills`,
+`~/.gemini/antigravity-cli/skills`, `~/.gemini/config/plugins`,
+`~/.gemini/config/skills.json`, and `~/.gemini/config/plugins.json`. Enabled
+state is read from `agy plugin list --json` during interactive scans (never from
+`config.json`).
 
 Built-in skills and skills provided by MCP servers are not files, so the scan
 cannot see them. Add them to `extra-skills.json`, and remove indexed skills the
@@ -474,7 +516,8 @@ Global options, placed before the command:
 
 | Option | Meaning |
 |---|---|
-| `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR`, else the current directory. |
+| `--host {claude,agy}` | Agent host whose skills, hooks, and state directory apply. Default: `SKILL_ROUTER_HOST`, else detected from the script path or session environment. |
+| `--project DIR` | Workspace whose project skills and settings apply. Default: `CLAUDE_PROJECT_DIR` (on Claude Code), else the current directory. |
 | `--timeout-ms N` | Deadline for one route. Default: `SKILL_ROUTER_TIMEOUT_MS`, else 4000 on Vertex AI and 2000 elsewhere. |
 | `--provider NAME` | `typesafe`, `openrouter`, `gemini` or `vertex`. Default: see [Providers](#providers). |
 | `--model NAME` | Model to ask. Default: see [Models](#models). |
@@ -522,14 +565,16 @@ python3 ~/.claude/skill-router/skill_router.py auto status
 
 Scopes for `auto on --scope <scope>`:
 
-| Scope | Settings file | Applies to |
-|---|---|---|
-| `local` (default) | `<project>/.claude/settings.local.json` | This workspace, this user |
-| `project` | `<project>/.claude/settings.json` | This workspace, everyone who shares the file |
-| `user` | `~/.claude/settings.json` | Every workspace |
+| Host | Scope | Settings file | Applies to |
+|---|---|---|---|
+| Claude Code | `local` (default) | `<project>/.claude/settings.local.json` | This workspace, this user |
+| Claude Code | `project` | `<project>/.claude/settings.json` | This workspace, everyone who shares the file |
+| Claude Code | `user` | `~/.claude/settings.json` | Every workspace |
+| Antigravity | `project` (default) | `<project>/.agents/hooks.json` | This workspace |
+| Antigravity | `user` | `~/.gemini/config/hooks.json` | Every workspace |
 
-The entry it adds looks like this, and `auto off` removes exactly this entry and
-nothing else:
+On Claude Code, the entry it adds looks like this, and `auto off` removes
+exactly this entry and nothing else:
 
 ```json
 {
@@ -543,6 +588,24 @@ nothing else:
             "timeout": 5
           }
         ]
+      }
+    ]
+  }
+}
+```
+
+On Antigravity, it registers a `PreInvocation` hook group named `skill-router`
+that runs on `invocationNum == 0` for human prompts and instructs the agent to
+read the matched `SKILL.md` with `read_file`:
+
+```json
+{
+  "skill-router": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ~/.gemini/skill-router/skill_router.py --host=agy hook",
+        "timeout": 5
       }
     ]
   }
@@ -578,8 +641,8 @@ one place to set it.
 Everything the router writes lives in one directory:
 
 - `$SKILL_ROUTER_HOME` if set, otherwise
-- `$CLAUDE_CONFIG_DIR/skill-router` if `CLAUDE_CONFIG_DIR` is set, otherwise
-- `~/.claude/skill-router`
+- `$GEMINI_HOME/skill-router` (default `~/.gemini/skill-router`) on Antigravity, otherwise
+- `$CLAUDE_CONFIG_DIR/skill-router` (default `~/.claude/skill-router`) on Claude Code
 
 | File | Written by | Purpose |
 |---|---|---|
@@ -636,6 +699,8 @@ missing script.
 | `SKILL_ROUTER_MODEL` | `jev-latest` | Model for a Jev provider (TypeSafe, OpenRouter) whose own variable is not set; Gemini and Vertex AI ignore it. The default alias moves with releases; pin a version if you depend on exact scores. |
 | `SKILL_ROUTER_ENDPOINT` | the provider's endpoint | Endpoint that replaces the chosen provider's own, in that provider's format, whole (for Vertex AI, the project is then not read). Used by the tests to point at a local server. |
 | `SKILL_ROUTER_HOME` | see [State directory](#state-directory) | Where state is kept. |
+| `SKILL_ROUTER_HOST` | auto-detected | `claude` or `agy` (`antigravity` alias accepted). |
+| `GEMINI_HOME` | `~/.gemini` | Antigravity's root directory. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code's configuration directory. |
 | `CLAUDE_PROJECT_DIR` | current directory | The workspace. Claude Code sets it for hooks. |
 | `CLAUDE_CODE_PLUGIN_CACHE_DIR` | — | Extra location to look for the plugin registry. Other registries are found through the install paths they record. |
@@ -861,7 +926,8 @@ Layout, relative to `plugins/skill-router/`:
 
 | Path | Contents |
 |---|---|
-| `.claude-plugin/plugin.json` | Plugin manifest; the plugin's version is set here. |
+| `.claude-plugin/plugin.json` | Claude Code plugin manifest; the plugin's version is set here. |
+| `.antigravity-plugin/plugin.json` | Antigravity plugin manifest. |
 | `README.md` | This file. |
 | `skills/skill-router/SKILL.md` | Instructions the agent follows: routing, setup, validation, automatic mode. |
 | `skills/skill-router/references/design.md` | The decision table, the questions, limits, and how to change them safely. |

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "skill-router",
+  "displayName": "Skill Router",
+  "version": "0.1.0",
+  "description": "Picks the single installed skill that best matches an engineering request with a decision model (Jev or Gemini Decision) and loads it only at 70% confidence or more, so unrelated skill instructions stay out of context.",
+  "suggestedPrompts": [
+    "Set up the skill router and validate it",
+    "Check the skill router status",
+    "Which skill should handle this request?"
+  ],
+  "author": {
+    "name": "Koichi Shiraishi",
+    "url": "https://github.com/zchee"
+  },
+  "homepage": "https://github.com/zchee/agent/tree/main/plugins/skill-router",
+  "repository": "https://github.com/zchee/agent",
+  "license": "Apache-2.0",
+  "keywords": [
+    "skills",
+    "routing",
+    "context",
+    "jev",
+    "gemini"
+  ]
+}

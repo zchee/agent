@@ -19,6 +19,7 @@ and runs under any python3 (3.9+).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -40,7 +41,23 @@ from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
 # Bump when the scan or the index layout changes, so cached indexes are rebuilt.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
+HOSTS = ("claude", "agy")
+HOST_ALIASES = {"claude": "claude", "agy": "agy", "antigravity": "agy"}
+AGY_DOT_DIRS = (".agents", ".agent", "_agents", "_agent")
+AGY_MANIFEST_PATHS: tuple[tuple[str, ...], ...] = (
+    (".antigravity-plugin", "plugin.json"),
+    (".gemini-plugin", "plugin.json"),
+    ("plugin.json",),
+)
+CLAUDE_ENV_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PROJECT_DIR")
+AGY_ENV_MARKERS = (
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_APP_DATA_DIR",
+)
+AGY_PLUGIN_LIST_TIMEOUT_S = 3.0
+TRANSCRIPT_TAIL_BYTES = 16_384
 LOAD_THRESHOLD = 0.70
 ACTION_THRESHOLD = 0.30
 NAMED_THRESHOLD = 0.50
@@ -366,10 +383,8 @@ def _kill_group(process: subprocess.Popen) -> None:
     if killpg is None:
         process.kill()
         return
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
 
 
 def run_token_command(command: tuple[str, ...], deadline: float, keys: str) -> str:
@@ -516,21 +531,77 @@ class Skill:
     domain: str = "general"
 
 
-def config_dir() -> Path:
+def claude_config_dir() -> Path:
     """Return Claude Code's configuration directory."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
-def home_dir() -> Path:
+def gemini_dir() -> Path:
+    """Return Antigravity/Gemini's root directory."""
+    return Path(os.environ.get("GEMINI_HOME") or Path.home() / ".gemini")
+
+
+def gemini_config_dir() -> Path:
+    """Return Antigravity's global configuration directory."""
+    return gemini_dir() / "config"
+
+
+def config_dir(host: str | None = None) -> Path:
+    """Return the active host's configuration directory."""
+    return gemini_config_dir() if host == "agy" else claude_config_dir()
+
+
+def resolve_host(
+    explicit: str | None = None, script_path: Path | None = None
+) -> str:
+    """Return the host name ('claude' or 'agy').
+
+    Order: explicit argument or SKILL_ROUTER_HOST, installed/plugin location of
+    the script, active session environment variables, then 'claude'.
+    """
+    raw = (explicit or os.environ.get("SKILL_ROUTER_HOST") or "").strip().lower()
+    if raw:
+        normalized = HOST_ALIASES.get(raw)
+        if normalized is None:
+            raise JevError(f"unknown host {raw[:32]!r}, expected claude or agy")
+        return normalized
+    script = (script_path or Path(__file__)).resolve()
+    try:
+        if script.is_relative_to(gemini_dir().resolve()):
+            return "agy"
+    except (OSError, ValueError):
+        pass
+    if ".agents" in script.parts:
+        return "agy"
+    try:
+        if script.is_relative_to(claude_config_dir().resolve()):
+            return "claude"
+    except (OSError, ValueError):
+        pass
+    if "claude-agent-plugins" in script.parts or ".claude" in script.parts:
+        return "claude"
+    if any(os.environ.get(name) for name in CLAUDE_ENV_MARKERS):
+        return "claude"
+    if any(os.environ.get(name) for name in AGY_ENV_MARKERS):
+        return "agy"
+    return "claude"
+
+
+def home_dir(host: str | None = None) -> Path:
     """Return the router's state directory (index, cases, log, installed copy)."""
-    return Path(os.environ.get("SKILL_ROUTER_HOME") or config_dir() / "skill-router")
+    if os.environ.get("SKILL_ROUTER_HOME"):
+        return Path(os.environ["SKILL_ROUTER_HOME"])
+    base = gemini_dir() if host == "agy" else claude_config_dir()
+    return base / "skill-router"
 
 
-def project_dir(explicit: str | None = None) -> Path:
+def project_dir(explicit: str | None = None, host: str = "claude") -> Path:
     """Return the workspace whose project-level skills and settings apply."""
-    return Path(
-        explicit or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    ).resolve()
+    if explicit:
+        return Path(explicit).resolve()
+    if host == "claude" and os.environ.get("CLAUDE_PROJECT_DIR"):
+        return Path(os.environ["CLAUDE_PROJECT_DIR"]).resolve()
+    return Path(os.getcwd()).resolve()
 
 
 def collapse(text: str) -> str:
@@ -600,7 +671,9 @@ def classify_domain(name: str, desc: str) -> str:
     return best
 
 
-def read_skill(path: Path, name: str, source: str) -> Skill | None:
+def read_skill(
+    path: Path, name: str, source: str, unprefixed: bool = False
+) -> Skill | None:
     """Read one SKILL.md or command file; None when the model cannot invoke it."""
     try:
         meta, body = parse_frontmatter(
@@ -616,7 +689,10 @@ def read_skill(path: Path, name: str, source: str) -> Skill | None:
         description = one_line(re.sub(r"^#+\s*", "", body), FULL_CHARS)
     full = collapse(f"{description} {meta.get('when_to_use', '')}")[:FULL_CHARS]
     desc = one_line(description)
-    alias = meta.get("name", "")
+    alias = meta.get("name", "").strip()
+    if unprefixed:
+        name = alias or path.parent.name
+        alias = ""
     return Skill(
         name,
         desc,
@@ -683,13 +759,346 @@ def _as_list(value: object) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
-def settings_files(project: Path) -> dict[str, Path]:
-    """Return the settings file of each scope, lowest precedence first."""
+def settings_files(project: Path, host: str = "claude") -> dict[str, Path]:
+    """Return the settings or hooks file of each scope, lowest precedence first."""
+    if host == "agy":
+        ws_dir = next(
+            (project / name for name in AGY_DOT_DIRS if (project / name).is_dir()),
+            project / ".agents",
+        )
+        return {
+            "user": gemini_config_dir() / "hooks.json",
+            "project": ws_dir / "hooks.json",
+        }
     return {
-        "user": config_dir() / "settings.json",
+        "user": claude_config_dir() / "settings.json",
         "project": project / ".claude" / "settings.json",
         "local": project / ".claude" / "settings.local.json",
     }
+
+
+def _agy_repo_root(project: Path) -> Path:
+    """Return the nearest ancestor containing .git or .jj, or project itself."""
+    for candidate in (project, *project.parents):
+        if (candidate / ".git").exists() or (candidate / ".jj").exists():
+            return candidate
+    return project
+
+
+def _agy_workspace_roots(project: Path) -> tuple[Path, list[Path]]:
+    """Return (repo_root, dot_dirs) walking from project up to repo_root."""
+    repo_root = _agy_repo_root(project)
+    dot_dirs: list[Path] = []
+    for candidate in (project, *project.parents):
+        for name in AGY_DOT_DIRS:
+            dot = candidate / name
+            if dot.is_dir():
+                dot_dirs.append(dot)
+        if candidate == repo_root:
+            break
+    return repo_root, dot_dirs
+
+
+def _resolve_agy_path(raw: str, base_dir: Path, repo_root: Path) -> Path:
+    """Resolve an entry or inherits path from an Antigravity JSON config."""
+    if raw.startswith("/"):
+        return Path(raw)
+    if raw == "~":
+        return Path.home()
+    if raw.startswith("~/"):
+        return Path.home() / raw[2:]
+    candidate = base_dir / raw
+    if candidate.exists() or base_dir == repo_root:
+        return candidate
+    fallback = repo_root / raw
+    return fallback if fallback.exists() else candidate
+
+
+def _agy_match_exclude(item_dir: Path, patterns: list[str]) -> bool:
+    posix = item_dir.as_posix()
+    for pat in patterns:
+        if "/" in pat:
+            if posix.endswith(pat):
+                return True
+        elif item_dir.name == pat:
+            return True
+    return False
+
+
+def _agy_match_include(
+    item_dir: Path, patterns: list[str], entry_dir: Path | None
+) -> bool:
+    posix = item_dir.as_posix()
+    for pat in patterns:
+        if "/" not in pat:
+            if item_dir.name == pat:
+                return True
+        elif entry_dir is not None:
+            if pat.startswith("/") or ".." in Path(pat).parts:
+                continue
+            try:
+                if (entry_dir / pat).resolve() == item_dir.resolve():
+                    return True
+            except OSError:
+                continue
+        elif posix.endswith(pat):
+            return True
+    return False
+
+
+def _expand_agy_json_config(
+    manifest_path: Path,
+    base_dir: Path,
+    repo_root: Path,
+    seen: set[Path] | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """Expand an Antigravity skills.json or plugins.json manifest.
+
+    Returns (touched_paths, matched_item_dirs) where touched_paths holds the
+    manifest files and scanned entry directories for cache fingerprinting.
+    """
+    seen = set() if seen is None else seen
+    if not manifest_path.is_file():
+        return [], []
+    try:
+        resolved_manifest = manifest_path.resolve()
+    except OSError:
+        return [], []
+    if resolved_manifest in seen:
+        return [], []
+    seen.add(resolved_manifest)
+    touched: list[Path] = [manifest_path]
+    data = read_json(manifest_path)
+    if not isinstance(data, dict):
+        return touched, []
+    items: list[Path] = []
+    inherits = data.get("inherits")
+    for spec in inherits if isinstance(inherits, list) else []:
+        if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+            continue
+        parent_path = _resolve_agy_path(spec["path"], base_dir, repo_root)
+        parent_touched, parent_items = _expand_agy_json_config(
+            parent_path, parent_path.parent, repo_root, seen
+        )
+        touched.extend(parent_touched)
+        include = (
+            _as_list(spec["include_only"])
+            if isinstance(spec.get("include_only"), list)
+            else None
+        )
+        exclude = _as_list(spec.get("exclude"))
+        for item_dir in parent_items:
+            if include is not None and not _agy_match_include(item_dir, include, None):
+                continue
+            if _agy_match_exclude(item_dir, exclude):
+                continue
+            items.append(item_dir)
+    entries = data.get("entries")
+    for spec in entries if isinstance(entries, list) else []:
+        if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+            continue
+        entry_dir = _resolve_agy_path(spec["path"], base_dir, repo_root)
+        touched.append(entry_dir)
+        if not entry_dir.is_dir():
+            continue
+        include = (
+            _as_list(spec["include_only"])
+            if isinstance(spec.get("include_only"), list)
+            else None
+        )
+        exclude = _as_list(spec.get("exclude"))
+        try:
+            children = sorted(p for p in entry_dir.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for item_dir in children:
+            if include is not None and not _agy_match_include(
+                item_dir, include, entry_dir
+            ):
+                continue
+            if _agy_match_exclude(item_dir, exclude):
+                continue
+            items.append(item_dir)
+    return touched, items
+
+
+def _agy_plugin_manifest(plugin_dir: Path) -> dict | None:
+    """Read an Antigravity plugin manifest in loader precedence order."""
+    for parts in AGY_MANIFEST_PATHS:
+        path = plugin_dir.joinpath(*parts)
+        if path.is_file():
+            data = read_json(path)
+            return data if isinstance(data, dict) else {}
+    return None
+
+
+def _agy_cli_enabled_plugins(run: bool | None = None) -> dict[Path, bool]:
+    """Query `agy plugin list --json` for effective enablement keyed by path.
+
+    Skipped in hook runs and when GEMINI_HOME isolates a test environment (unless
+    explicitly requested via `run=True`). Never reads config.json.
+    """
+    if run is None:
+        run = "GEMINI_HOME" not in os.environ
+    if not run:
+        return {}
+    program = shutil.which("agy")
+    if program is None or not os.path.isabs(program):
+        return {}
+    try:
+        done = subprocess.run(
+            [program, "plugin", "list", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=AGY_PLUGIN_LIST_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if done.returncode != 0:
+        return {}
+    try:
+        items = json.loads(done.stdout)
+    except ValueError:
+        return {}
+    if not isinstance(items, list):
+        return {}
+    state: dict[Path, bool] = {}
+    for item in items:
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and isinstance(item.get("enabled"), bool)
+        ):
+            try:
+                state[Path(item["path"]).resolve()] = item["enabled"]
+            except OSError:
+                continue
+    return state
+
+
+def _scan_agy_skill_dir(skill_dir: Path, source: str) -> Iterator[Skill]:
+    """Yield one skill from a directory containing SKILL.md."""
+    skill_md = skill_dir / "SKILL.md"
+    if skill_md.is_file():
+        skill = read_skill(skill_md, "", source, unprefixed=True)
+        if skill:
+            yield skill
+
+
+def _scan_agy_skills_root(root: Path, source: str) -> Iterator[Skill]:
+    """Yield skills from a skills root directory (either one skill or children)."""
+    for path in _skill_files(root):
+        skill = read_skill(path, "", source, unprefixed=True)
+        if skill:
+            yield skill
+
+
+def _scan_agy_plugin(
+    plugin_dir: Path, enabled_map: dict[Path, bool]
+) -> Iterator[Skill]:
+    """Yield the skills of one enabled Antigravity plugin directory."""
+    manifest = _agy_plugin_manifest(plugin_dir)
+    if manifest is None:
+        return
+    try:
+        resolved = plugin_dir.resolve()
+    except OSError:
+        resolved = plugin_dir
+    if resolved in enabled_map:
+        if not enabled_map[resolved]:
+            return
+    elif manifest.get("disabled") is True:
+        return
+    schema = str(manifest.get("$schema", ""))
+    extra = (
+        []
+        if schema.startswith("https://agent-plugins.org/")
+        else _as_list(manifest.get("skills"))
+    )
+    plugin_name = str(manifest.get("name") or plugin_dir.name)
+    source = f"plugin:{plugin_name}"
+    for root in [plugin_dir / "skills", *(plugin_dir / p for p in extra)]:
+        yield from _scan_agy_skills_root(root, source)
+
+
+def _scan_agy_plugins_dir(
+    plugins_dir: Path, enabled_map: dict[Path, bool]
+) -> Iterator[Skill]:
+    """Yield skills from every enabled Antigravity plugin inside plugins_dir."""
+    if not plugins_dir.is_dir():
+        return
+    try:
+        children = sorted(p for p in plugins_dir.iterdir() if p.is_dir())
+    except OSError:
+        return
+    for plugin_dir in children:
+        yield from _scan_agy_plugin(plugin_dir, enabled_map)
+
+
+def _agy_index_inputs(project: Path) -> tuple[list[Path], list[Path], list[Path]]:
+    """Collect Antigravity skill/plugin JSON config paths and their expansions."""
+    repo_root, ws_dots = _agy_workspace_roots(project)
+    touched: list[Path] = []
+    ws_skill_dirs: list[Path] = []
+    ws_plugin_dirs: list[Path] = []
+    for dot in ws_dots:
+        touched.extend(
+            [
+                dot / "skills",
+                dot / "skills.json",
+                dot / "plugins",
+                dot / "plugins.json",
+                dot / "hooks.json",
+            ]
+        )
+        t_s, s_dirs = _expand_agy_json_config(
+            dot / "skills.json", dot.parent, repo_root
+        )
+        t_p, p_dirs = _expand_agy_json_config(
+            dot / "plugins.json", dot.parent, repo_root
+        )
+        touched.extend(t_s)
+        touched.extend(t_p)
+        ws_skill_dirs.extend(s_dirs)
+        ws_plugin_dirs.extend(p_dirs)
+    gcfg = gemini_config_dir()
+    cli_skills = gemini_dir() / "antigravity-cli" / "skills"
+    touched.extend(
+        [
+            gcfg / "skills",
+            gcfg / "skills.json",
+            gcfg / "plugins",
+            gcfg / "plugins.json",
+            gcfg / "hooks.json",
+            gcfg / "config.json",
+            cli_skills,
+        ]
+    )
+    gt_s, global_skill_dirs = _expand_agy_json_config(
+        gcfg / "skills.json", gcfg, repo_root
+    )
+    gt_p, global_plugin_dirs = _expand_agy_json_config(
+        gcfg / "plugins.json", gcfg, repo_root
+    )
+    touched.extend(gt_s)
+    touched.extend(gt_p)
+    for dot in ws_dots:
+        plugins_dir = dot / "plugins"
+        if plugins_dir.is_dir():
+            touched.extend(sorted(p for p in plugins_dir.iterdir() if p.is_dir()))
+    if (gcfg / "plugins").is_dir():
+        touched.extend(sorted(p for p in (gcfg / "plugins").iterdir() if p.is_dir()))
+    touched.extend(ws_skill_dirs)
+    touched.extend(ws_plugin_dirs)
+    touched.extend(global_skill_dirs)
+    touched.extend(global_plugin_dirs)
+    return (
+        touched,
+        ws_skill_dirs + global_skill_dirs,
+        ws_plugin_dirs + global_plugin_dirs,
+    )
 
 
 def plugin_installs() -> tuple[list[Path], dict[str, list[dict]]]:
@@ -812,18 +1221,25 @@ def partition(skills: list[Skill]) -> list[list[str]]:
     return [names for names, _ in bins]
 
 
-def fingerprint(project: Path) -> str:
+def fingerprint(project: Path, host: str = "claude") -> str:
     """Hash the mtimes of everything the index is built from."""
-    paths = [
-        *plugin_installs()[0],
-        *settings_files(project).values(),
-        config_dir() / "skills",
-        config_dir() / "commands",
-        project / ".claude" / "skills",
-        project / ".claude" / "commands",
-        home_dir() / "extra-skills.json",
-        home_dir() / "overrides.json",
-    ]
+    if host == "agy":
+        paths = [
+            *_agy_index_inputs(project)[0],
+            home_dir(host) / "extra-skills.json",
+            home_dir(host) / "overrides.json",
+        ]
+    else:
+        paths = [
+            *plugin_installs()[0],
+            *settings_files(project, host).values(),
+            claude_config_dir() / "skills",
+            claude_config_dir() / "commands",
+            project / ".claude" / "skills",
+            project / ".claude" / "commands",
+            home_dir(host) / "extra-skills.json",
+            home_dir(host) / "overrides.json",
+        ]
     stamps = []
     for path in paths:
         try:
@@ -833,24 +1249,59 @@ def fingerprint(project: Path) -> str:
     return hashlib.sha256("|".join(stamps).encode()).hexdigest()[:16]
 
 
-def index_path(project: Path) -> Path:
+def index_path(project: Path, host: str | None = None) -> Path:
     """Return the cache file holding the index of one workspace."""
     digest = hashlib.sha256(str(project).encode()).hexdigest()[:12]
-    return home_dir() / f"index-{digest}.json"
+    return home_dir(host) / f"index-{digest}.json"
 
 
-def build_index(project: Path) -> dict:
+def build_index(
+    project: Path, host: str = "claude", in_hook: bool = False
+) -> dict:
     """Scan every installed skill and write the compact directory for a workspace."""
     found: dict[str, Skill] = {}
-    sources = [
-        scan_tree(project / ".claude", "", "project", [], []),
-        scan_tree(config_dir(), "", "personal", [], []),
-        scan_plugins(project),
-    ]
+    if host == "agy":
+        repo_root, ws_dots = _agy_workspace_roots(project)
+        enabled_map = _agy_cli_enabled_plugins(run=None if not in_hook else False)
+        sources: list[Iterator[Skill]] = []
+        for dot in ws_dots:
+            sources.append(_scan_agy_skills_root(dot / "skills", "project"))
+            _, s_dirs = _expand_agy_json_config(
+                dot / "skills.json", dot.parent, repo_root
+            )
+            for s_dir in s_dirs:
+                sources.append(_scan_agy_skill_dir(s_dir, "project"))
+            sources.append(_scan_agy_plugins_dir(dot / "plugins", enabled_map))
+            _, p_dirs = _expand_agy_json_config(
+                dot / "plugins.json", dot.parent, repo_root
+            )
+            for p_dir in p_dirs:
+                sources.append(_scan_agy_plugin(p_dir, enabled_map))
+        gcfg = gemini_config_dir()
+        sources.append(_scan_agy_skills_root(gcfg / "skills", "personal"))
+        sources.append(
+            _scan_agy_skills_root(
+                gemini_dir() / "antigravity-cli" / "skills", "personal"
+            )
+        )
+        sources.append(_scan_agy_plugins_dir(gcfg / "plugins", enabled_map))
+        _, gs_dirs = _expand_agy_json_config(gcfg / "skills.json", gcfg, repo_root)
+        for s_dir in gs_dirs:
+            sources.append(_scan_agy_skill_dir(s_dir, "personal"))
+        _, gp_dirs = _expand_agy_json_config(gcfg / "plugins.json", gcfg, repo_root)
+        for p_dir in gp_dirs:
+            sources.append(_scan_agy_plugin(p_dir, enabled_map))
+    else:
+        sources = [
+            scan_tree(project / ".claude", "", "project", [], []),
+            scan_tree(claude_config_dir(), "", "personal", [], []),
+            scan_plugins(project),
+        ]
     for source in sources:
         for skill in source:
             found.setdefault(skill.name, skill)
-    extras = read_json(home_dir() / "extra-skills.json")
+    state_dir = home_dir(host)
+    extras = read_json(state_dir / "extra-skills.json")
     for item in extras if isinstance(extras, list) else []:
         name, text = (
             str(item.get("name", "")),
@@ -870,7 +1321,7 @@ def build_index(project: Path) -> dict:
                     classify_domain(name, text),
                 ),
             )
-    overrides = read_json(home_dir() / "overrides.json")
+    overrides = read_json(state_dir / "overrides.json")
     for name, text in overrides.items() if isinstance(overrides, dict) else []:
         if text is None:
             found.pop(name, None)
@@ -882,27 +1333,31 @@ def build_index(project: Path) -> dict:
     skills = sorted(found.values(), key=lambda s: s.name)
     index = {
         "version": INDEX_VERSION,
+        "host": host,
         "project": str(project),
         "built_at": int(time.time()),
-        "fingerprint": fingerprint(project),
+        "fingerprint": fingerprint(project, host),
         "groups": partition(skills),
         "skills": [asdict(s) for s in skills],
     }
-    home_dir().mkdir(parents=True, exist_ok=True)
-    write_atomic(index_path(project), json.dumps(index, ensure_ascii=False))
+    state_dir.mkdir(parents=True, exist_ok=True)
+    write_atomic(index_path(project, host), json.dumps(index, ensure_ascii=False))
     return index
 
 
-def load_index(project: Path) -> dict:
+def load_index(
+    project: Path, host: str = "claude", in_hook: bool = False
+) -> dict:
     """Return the cached index, rebuilding it when its inputs changed."""
-    cached = read_json(index_path(project))
+    cached = read_json(index_path(project, host))
     if (
         isinstance(cached, dict)
         and cached.get("version") == INDEX_VERSION
-        and cached.get("fingerprint") == fingerprint(project)
+        and cached.get("host") == host
+        and cached.get("fingerprint") == fingerprint(project, host)
     ):
         return cached
-    return build_index(project)
+    return build_index(project, host, in_hook=in_hook)
 
 
 def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
@@ -1498,9 +1953,11 @@ def route(
     return result
 
 
-def log_decision(mode: str, request: str, result: dict) -> None:
+def log_decision(
+    mode: str, request: str, result: dict, host: str = "claude"
+) -> None:
     """Append one line per decision; the request is stored as a hash, not as text."""
-    path = home_dir() / "route.jsonl"
+    path = home_dir(host) / "route.jsonl"
     entry = {
         "ts": int(time.time()),
         "mode": mode,
@@ -1553,7 +2010,9 @@ def format_result(result: dict) -> str:
     )
 
 
-def hook_context(result: dict) -> str:
+def hook_context(
+    result: dict, host: str = "claude", skill_path: str = ""
+) -> str:
     """Word the note the automatic mode adds to a turn.
 
     The note names the model that decided: Jev on a Jev provider, otherwise the
@@ -1566,51 +2025,174 @@ def hook_context(result: dict) -> str:
         if provider is None or provider.jev
         else str(result.get("requested_model") or provider.name)
     )
+    if host == "agy":
+        action = (
+            f"read `{skill_path}` with `read_file`"
+            if skill_path
+            else "read its `SKILL.md` from Available skills with `read_file`"
+        )
+    else:
+        action = "load it with the Skill tool"
     return (
         f"<skill-router>\n{label} matched this request to the skill `{name}` "
-        f"(confidence {pct}). If it directly fits what the user asked for, load "
-        f"it with the Skill tool before starting and say so in one short line: "
+        f"(confidence {pct}). If it directly fits what the user asked for, {action} "
+        f'before starting and say so in one short line: '
         f'"Skill: {name} ({label} confidence {pct})". Ignore this if it does not '
         f"fit what the user actually asked for.\n</skill-router>"
     )
 
 
+def _transcript_allows_routing(transcript_path: object) -> bool:
+    """Return False when the latest non-SYSTEM_SDK transcript step is not human."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return True
+    path = Path(transcript_path)
+    try:
+        if not path.is_file():
+            return True
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - TRANSCRIPT_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return True
+    for line in reversed(tail.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        source = obj.get("source")
+        if source == "SYSTEM_SDK":
+            continue
+        return source == "USER_EXPLICIT"
+    return True
+
+
+def _skill_path_for(index: dict, skill_name: str | None) -> str:
+    if not skill_name:
+        return ""
+    for skill in index.get("skills", []):
+        if isinstance(skill, dict) and skill.get("name") == skill_name:
+            return str(skill.get("path") or "")
+    return ""
+
+
 def run_hook(
-    stdin_text: str, timeout_ms: int | None, selection: Selection | None = None
+    stdin_text: str,
+    timeout_ms: int | None,
+    selection: Selection | None = None,
+    host: str = "claude",
 ) -> str:
-    """Handle one UserPromptSubmit event; return the JSON to print, or ''."""
+    """Handle one UserPromptSubmit or PreInvocation hook event."""
     try:
         event = json.loads(stdin_text)
     except ValueError:
-        return ""
+        return "{}" if host == "agy" else ""
+    if not isinstance(event, dict):
+        return "{}" if host == "agy" else ""
+    is_portable_ups = (
+        host == "agy" and event.get("hook_event_name") == "UserPromptSubmit"
+    )
+    is_pre_invocation = event.get("hookEventName") == "PreInvocation" or (
+        host == "agy" and not is_portable_ups
+    )
+    if is_pre_invocation:
+        inv = event.get("invocationNum", 0)
+        if isinstance(inv, bool) or not isinstance(inv, int) or inv != 0:
+            return "{}"
+        if not _transcript_allows_routing(event.get("transcriptPath")):
+            return "{}"
+        prompt = str(event.get("lastUserInput", "")).strip()
+        if len(prompt) < 12 or prompt[0] in "/!#":
+            return "{}"
+        ws = event.get("cwd")
+        if not (isinstance(ws, str) and ws):
+            ws_paths = event.get("workspacePaths")
+            ws = (
+                ws_paths[0]
+                if isinstance(ws_paths, list)
+                and ws_paths
+                and isinstance(ws_paths[0], str)
+                else None
+            )
+        project = project_dir(ws if isinstance(ws, str) and ws else None, host="agy")
+        index = load_index(project, host="agy", in_hook=True)
+        result = route(prompt, index, timeout_ms, selection=selection)
+        log_decision("auto", prompt, result, host="agy")
+        if result["decision"] != "load":
+            return "{}"
+        skill_path = _skill_path_for(index, result.get("skill"))
+        return json.dumps(
+            {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": hook_context(
+                                result, host="agy", skill_path=skill_path
+                            )
+                        }
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+    if is_portable_ups:
+        prompt = str(event.get("prompt", "")).strip()
+        if len(prompt) < 12 or prompt[0] in "/!#":
+            return ""
+        ws = event.get("cwd")
+        project = project_dir(ws if isinstance(ws, str) and ws else None, host="agy")
+        index = load_index(project, host="agy", in_hook=True)
+        result = route(prompt, index, timeout_ms, selection=selection)
+        log_decision("auto", prompt, result, host="agy")
+        if result["decision"] != "load":
+            return ""
+        skill_path = _skill_path_for(index, result.get("skill"))
+        return json.dumps(
+            {
+                "additional_context": hook_context(
+                    result, host="agy", skill_path=skill_path
+                )
+            },
+            ensure_ascii=False,
+        )
     prompt = str(event.get("prompt", "")).strip()
     if event.get("source") in SKIPPED_SOURCES or len(prompt) < 12 or prompt[0] in "/!#":
         return ""
     project = project_dir(
-        event.get("cwd") if not os.environ.get("CLAUDE_PROJECT_DIR") else None
+        event.get("cwd") if not os.environ.get("CLAUDE_PROJECT_DIR") else None,
+        host=host,
     )
-    result = route(prompt, load_index(project), timeout_ms, selection=selection)
-    log_decision("auto", prompt, result)
+    result = route(
+        prompt, load_index(project, host=host), timeout_ms, selection=selection
+    )
+    log_decision("auto", prompt, result, host=host)
     if result["decision"] != "load":
         return ""
     return json.dumps(
         {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
-                "additionalContext": hook_context(result),
+                "additionalContext": hook_context(result, host=host),
             }
         }
     )
 
 
-def installed_script() -> Path:
+def installed_script(host: str = "claude") -> Path:
     """Return the stable copy of this script that the hook points at."""
-    return home_dir() / "skill_router.py"
+    return home_dir(host) / "skill_router.py"
 
 
-def install() -> Path:
+def install(host: str = "claude") -> Path:
     """Copy this script to the state directory so its path survives skill updates."""
-    target, source = installed_script(), Path(__file__).resolve()
+    target, source = installed_script(host), Path(__file__).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     if source != target.resolve() and (
         not target.exists() or target.read_bytes() != source.read_bytes()
@@ -1620,8 +2202,8 @@ def install() -> Path:
     return target
 
 
-def hook_command(selection: Selection | None = None) -> str:
-    """Return the shell command registered for the UserPromptSubmit hook.
+def hook_command(selection: Selection | None = None, host: str = "claude") -> str:
+    """Return the shell command registered for the prompt hook.
 
     A provider and a model named here are pinned in the command, so the hook does
     not depend on the environment of the process that runs it.
@@ -1630,7 +2212,9 @@ def hook_command(selection: Selection | None = None) -> str:
     # that disappears on the next interpreter upgrade.
     python = shutil.which("python3") or sys.executable
     selection = selection or Selection()
-    words = [python, str(installed_script())]
+    words = [python, str(installed_script(host))]
+    if host == "agy":
+        words.append("--host=agy")
     if selection.provider:
         words.append(f"--provider={selection.provider}")
     if selection.model:
@@ -1638,59 +2222,108 @@ def hook_command(selection: Selection | None = None) -> str:
     return " ".join(shlex.quote(word) for word in [*words, "hook"])
 
 
-def _is_router_entry(entry: object) -> bool:
-    hooks = entry.get("hooks", []) if isinstance(entry, dict) else []
-    return any(
-        isinstance(h, dict)
-        and "skill_router.py" in str(h.get("command", ""))
-        and str(h.get("command", "")).rstrip().endswith(" hook")
-        for h in hooks
+def _is_router_handler(handler: object) -> bool:
+    return (
+        isinstance(handler, dict)
+        and "skill_router.py" in str(handler.get("command", ""))
+        and str(handler.get("command", "")).rstrip().endswith(" hook")
     )
 
 
-def auto_enabled(path: Path) -> bool:
-    """Report whether a settings file registers the router hook."""
+def _is_router_entry(entry: object) -> bool:
+    hooks = entry.get("hooks", []) if isinstance(entry, dict) else []
+    return any(_is_router_handler(h) for h in hooks)
+
+
+def auto_enabled(path: Path, host: str = "claude") -> bool:
+    """Report whether a settings or hooks file registers the router hook."""
     data = read_json(path)
+    if not isinstance(data, dict):
+        return False
+    if host == "agy":
+        for spec in data.values():
+            if not isinstance(spec, dict) or spec.get("enabled") is False:
+                continue
+            handlers = spec.get("PreInvocation", [])
+            if isinstance(handlers, list) and any(
+                _is_router_handler(h) for h in handlers
+            ):
+                return True
+        return False
     entries = (
         data.get("hooks", {}).get("UserPromptSubmit", [])
-        if isinstance(data, dict) and isinstance(data.get("hooks"), dict)
+        if isinstance(data.get("hooks"), dict)
         else []
     )
     return any(_is_router_entry(e) for e in entries)
 
 
-def set_auto(path: Path, enable: bool, selection: Selection | None = None) -> bool:
-    """Add or remove the router hook in one settings file; True when it changed."""
+def set_auto(
+    path: Path,
+    enable: bool,
+    selection: Selection | None = None,
+    host: str = "claude",
+) -> bool:
+    """Add or remove the router hook in one settings/hooks file; True if changed."""
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     try:
         data = json.loads(text) if text.strip() else {}
     except ValueError as error:
+        event_name = "PreInvocation" if host == "agy" else "UserPromptSubmit"
         raise SystemExit(
             f"{path} is not strict JSON ({error}); edit it by hand: add "
-            f"a UserPromptSubmit command hook running: {hook_command(selection)}"
+            f"a {event_name} command hook running: {hook_command(selection, host)}"
         ) from error
     if not isinstance(data, dict):
         raise SystemExit(f"{path} does not hold a JSON object")
-    hooks = data.setdefault("hooks", {})
-    entries = [e for e in hooks.get("UserPromptSubmit", []) if not _is_router_entry(e)]
-    if enable:
-        entries.append(
-            {
-                "hooks": [
+    if host == "agy":
+        for group_name in list(data):
+            spec = data[group_name]
+            if not isinstance(spec, dict):
+                continue
+            handlers = spec.get("PreInvocation")
+            if not isinstance(handlers, list):
+                continue
+            kept = [h for h in handlers if not _is_router_handler(h)]
+            if kept:
+                spec["PreInvocation"] = kept
+            else:
+                spec.pop("PreInvocation", None)
+            if not spec:
+                del data[group_name]
+        if enable:
+            data["skill-router"] = {
+                "PreInvocation": [
                     {
                         "type": "command",
-                        "command": hook_command(selection),
+                        "command": hook_command(selection, host="agy"),
                         "timeout": HOOK_TIMEOUT_SECONDS,
                     }
                 ]
             }
-        )
-    if entries:
-        hooks["UserPromptSubmit"] = entries
     else:
-        hooks.pop("UserPromptSubmit", None)
-    if not hooks:
-        del data["hooks"]
+        hooks = data.setdefault("hooks", {})
+        entries = [
+            e for e in hooks.get("UserPromptSubmit", []) if not _is_router_entry(e)
+        ]
+        if enable:
+            entries.append(
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_command(selection, host="claude"),
+                            "timeout": HOOK_TIMEOUT_SECONDS,
+                        }
+                    ]
+                }
+            )
+        if entries:
+            hooks["UserPromptSubmit"] = entries
+        else:
+            hooks.pop("UserPromptSubmit", None)
+        if not hooks:
+            del data["hooks"]
     indent = re.search(r"^([ \t]+)\S", text, re.M)
     rendered = (
         json.dumps(data, indent=indent.group(1) if indent else 2, ensure_ascii=False)
@@ -1878,6 +2511,12 @@ def list_models(selection: Selection, timeout_ms: int) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = argparse.ArgumentParser(prog="skill_router.py", description=__doc__)
+    parser.add_argument(
+        "--host",
+        metavar="{" + ",".join(HOSTS) + "}",
+        help="agent host whose skills, hooks and state dir apply (default: "
+        "SKILL_ROUTER_HOST, else detected from install path or session env)",
+    )
     parser.add_argument("--project", help="workspace directory (default: current)")
     env_timeout = os.environ.get("SKILL_ROUTER_TIMEOUT_MS")
     parser.add_argument(
@@ -1917,49 +2556,72 @@ def main(argv: list[str] | None = None) -> int:
     auto.add_argument("state", choices=["on", "off", "status"])
     auto.add_argument("--scope", choices=["local", "project", "user"])
     sub.add_parser("models", help="list the models of the selected provider")
-    sub.add_parser("hook", help="UserPromptSubmit hook entry point")
+    sub.add_parser("hook", help="hook entry point (UserPromptSubmit / PreInvocation)")
     args = parser.parse_args(argv)
-    project = project_dir(args.project)
     # Before Python 3.12 argparse stores a list for a value that is exactly "--".
+    explicit_host = args.host.strip() if isinstance(args.host, str) else ""
     provider = args.provider.strip() if isinstance(args.provider, str) else ""
     model = args.model if isinstance(args.model, str) else None
     selection = Selection(provider or None, model)
 
     # The names are checked here, not by argparse: a usage error exits with status
-    # 2, which a UserPromptSubmit hook reports by blocking the prompt. The hook
-    # routes with whatever names it was given and falls back when one is unusable.
-    # Every other command works with the names as they will be sent.
+    # 2, which a prompt hook reports by blocking the prompt. The hook routes with
+    # whatever names it was given and falls back when one is unusable. Every
+    # other command works with the names as they will be sent.
     if args.command != "hook":
         try:
+            host = resolve_host(explicit_host or None)
             selection = Selection(
                 resolve_provider(provider).name if provider else None,
                 check_model(model) if model is not None else None,
             )
         except JevError as error:
             parser.error(str(error))
+        if args.command == "auto" and host == "agy" and args.scope == "local":
+            parser.error(
+                "--scope local is not supported on agy; use --scope project or "
+                "--scope user"
+            )
     if args.command == "hook":
-        output = run_hook(sys.stdin.read(), args.timeout_ms, selection)
+        stdin_text = sys.stdin.read()
+        try:
+            host = resolve_host(explicit_host or None)
+        except JevError:
+            try:
+                parsed = json.loads(stdin_text)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and (
+                parsed.get("hookEventName") == "PreInvocation"
+            ):
+                print("{}", flush=True)
+            os._exit(0)
+        output = run_hook(stdin_text, args.timeout_ms, selection, host=host)
         if output:
             print(output, flush=True)
         os._exit(0)
+    project = project_dir(args.project, host=host)
     if args.command == "setup":
-        print(f"installed: {install()}")
-        print(f"index: {describe_index(build_index(project))}")
-        cases_file = home_dir() / "validation-cases.json"
+        print(f"installed: {install(host)}")
+        print(f"index: {describe_index(build_index(project, host=host))}")
+        cases_file = home_dir(host) / "validation-cases.json"
         load_cases(cases_file)
         print(f"validation cases: {cases_file}")
         args.command, args.state = "auto", "status"
     if args.command == "index":
-        print(describe_index(build_index(project)))
+        print(describe_index(build_index(project, host=host)))
     elif args.command == "list":
-        for skill in load_index(project)["skills"]:
+        for skill in load_index(project, host=host)["skills"]:
             if not args.domain or skill["domain"] == args.domain:
                 print(f"{skill['name']} [{skill['domain']}]: {skill['desc']}")
     elif args.command == "route":
         result = route(
-            args.request, load_index(project), args.timeout_ms, selection=selection
+            args.request,
+            load_index(project, host=host),
+            args.timeout_ms,
+            selection=selection,
         )
-        log_decision("manual", args.request, result)
+        log_decision("manual", args.request, result, host=host)
         print(
             json.dumps(result, ensure_ascii=False)
             if args.json
@@ -1984,9 +2646,11 @@ def main(argv: list[str] | None = None) -> int:
             for candidate in result.get("candidates", []):
                 print(f"  {candidate}")
     elif args.command == "validate":
-        index = load_index(project)
+        index = load_index(project, host=host)
         cases = load_cases(
-            Path(args.cases) if args.cases else home_dir() / "validation-cases.json"
+            Path(args.cases)
+            if args.cases
+            else home_dir(host) / "validation-cases.json"
         )
         results = [
             route(c["request"], index, args.timeout_ms, selection=selection)
@@ -2000,7 +2664,8 @@ def main(argv: list[str] | None = None) -> int:
             detail = f": {error.detail}" if error.detail else ""
             raise SystemExit(f"cannot list models ({error}){detail}") from error
     elif args.command == "auto":
-        files = settings_files(project)
+        files = settings_files(project, host=host)
+        default_scope = "project" if host == "agy" else "local"
         if args.state != "status":
             enable = args.state == "on"
             pin = selection
@@ -2012,12 +2677,14 @@ def main(argv: list[str] | None = None) -> int:
                 except JevError as error:
                     parser.error(str(error))
             if enable:
-                install()
-            # "on" writes one scope (local unless named); "off" without a scope
-            # clears every scope, so one command always stops the routing.
-            scopes = [args.scope or "local"] if args.scope or enable else list(files)
+                install(host)
+            # "on" writes one scope (default_scope unless named); "off" without
+            # a scope clears every scope, so one command always stops routing.
+            scopes = (
+                [args.scope or default_scope] if args.scope or enable else list(files)
+            )
             for scope in scopes:
-                changed = set_auto(files[scope], enable, pin)
+                changed = set_auto(files[scope], enable, pin, host=host)
                 if changed or args.scope or enable:
                     pinned = "".join(
                         f", {kind} pinned to {value}"
@@ -2032,7 +2699,9 @@ def main(argv: list[str] | None = None) -> int:
                         f"({'updated' if changed else 'already set'}{pinned}); "
                         f"applies to sessions started after this change"
                     )
-        active = [scope for scope, path in files.items() if auto_enabled(path)]
+        active = [
+            scope for scope, path in files.items() if auto_enabled(path, host=host)
+        ]
         print(f"automatic routing: {'ON: ' + ', '.join(active) if active else 'OFF'}")
         print("\n".join(status_lines(selection)))
     return 0

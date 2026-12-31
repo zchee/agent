@@ -63,6 +63,13 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "SKILL_ROUTER_VERTEX_ACCESS_TOKEN",
         "SKILL_ROUTER_VERTEX_PROJECT",
         "GOOGLE_CLOUD_PROJECT",
+        "SKILL_ROUTER_HOST",
+        "GEMINI_HOME",
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", raising=False)
@@ -1309,7 +1316,8 @@ def test_models_lists_the_vertex_models_without_a_request(
         (
             {},
             (
-                "project: MISSING (SKILL_ROUTER_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT)\n"
+                "project: MISSING "
+                "(SKILL_ROUTER_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT)\n"
                 "api key: from `gcloud auth print-access-token` "
                 "(SKILL_ROUTER_VERTEX_ACCESS_TOKEN not set; gcloud found)"
             ),
@@ -2506,3 +2514,419 @@ def test_a_bare_double_dash_value_is_not_a_traceback(
         assert stop.code == 2
     else:
         assert "model: jev-latest" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("explicit", "env_vars", "script", "expected"),
+    [
+        ("agy", {}, None, "agy"),
+        ("antigravity", {}, None, "agy"),
+        ("CLAUDE", {}, None, "claude"),
+        (None, {"SKILL_ROUTER_HOST": " Antigravity "}, None, "agy"),
+        (
+            None,
+            {"SKILL_ROUTER_HOST": "claude", "ANTIGRAVITY_AGENT": "1"},
+            None,
+            "claude",
+        ),
+        (None, {}, "/tmp/x/.agents/plugins/skill-router/skill_router.py", "agy"),
+        (None, {}, "/tmp/x/.claude/skill-router/skill_router.py", "claude"),
+        (
+            None,
+            {},
+            "/tmp/x/claude-agent-plugins/cache/zchee-agent/skill-router/0.1.0/s.py",
+            "claude",
+        ),
+        (None, {"ANTIGRAVITY_AGENT": "1"}, "/tmp/neutral/skill_router.py", "agy"),
+        (
+            None,
+            {"CLAUDECODE": "1", "ANTIGRAVITY_AGENT": "1"},
+            "/tmp/neutral/skill_router.py",
+            "claude",
+        ),
+        (None, {}, "/tmp/neutral/skill_router.py", "claude"),
+    ],
+)
+def test_resolve_host(
+    env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit: str | None,
+    env_vars: dict[str, str],
+    script: str | None,
+    expected: str,
+) -> None:
+    for name, value in env_vars.items():
+        monkeypatch.setenv(name, value)
+    path = Path(script) if script else None
+    assert js.resolve_host(explicit, script_path=path) == expected
+
+
+def test_resolve_host_detects_installed_script_under_gemini_or_claude_home(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gemini = env / "gemini"
+    claude = env / "claude"
+    monkeypatch.setenv("GEMINI_HOME", str(gemini))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    assert (
+        js.resolve_host(script_path=gemini / "skill-router" / "skill_router.py")
+        == "agy"
+    )
+    assert (
+        js.resolve_host(script_path=claude / "skill-router" / "skill_router.py")
+        == "claude"
+    )
+
+
+def test_unknown_host_exits_2_on_cli_and_fails_open_in_hook(
+    library: Path, jev: dict
+) -> None:
+    with pytest.raises(SystemExit) as usage_error:
+        js.main(["--project", str(library), "--host", "bogus", "auto", "status"])
+    assert usage_error.value.code == 2
+
+    event = {"hookEventName": "PreInvocation", "lastUserInput": "Review PR #482."}
+    done = subprocess.run(
+        [sys.executable, js.__file__, "--host=bogus", "hook"],
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+        timeout=30,
+    )
+    assert done.returncode == 0
+    assert done.stdout.strip() == "{}"
+    assert jev["requests"] == []
+
+
+def test_home_dir_isolates_claude_and_agy_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SKILL_ROUTER_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "gemini"))
+
+    assert js.home_dir("claude") == tmp_path / "claude" / "skill-router"
+    assert js.home_dir("agy") == tmp_path / "gemini" / "skill-router"
+
+    monkeypatch.setenv("SKILL_ROUTER_HOME", str(tmp_path / "custom"))
+    assert js.home_dir("claude") == tmp_path / "custom"
+    assert js.home_dir("agy") == tmp_path / "custom"
+
+
+@pytest.fixture
+def agy_library(env: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create an Antigravity workspace and global skill/plugin layout."""
+    gemini = env / "gemini"
+    gcfg = gemini / "config"
+    project = env / "project"
+    (project / ".git").mkdir()
+    monkeypatch.setenv("GEMINI_HOME", str(gemini))
+
+    write_skill(project / ".agents" / "skills", "shared", "Workspace wins.")
+    write_skill(gcfg / "skills", "shared", "Global loses.")
+    write_skill(gcfg / "skills", "global-only", "Global personal skill.")
+    write_skill(
+        gcfg / "skills",
+        "hidden-agy",
+        "Hidden skill.",
+        "disable-model-invocation: true\n",
+    )
+    write_skill(gemini / "antigravity-cli" / "skills", "cli-tool", "CLI local skill.")
+
+    # Native .antigravity-plugin manifest with custom skills path
+    p_native = gcfg / "plugins" / "native-kit"
+    (p_native / ".antigravity-plugin").mkdir(parents=True)
+    (p_native / ".antigravity-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "native-kit", "skills": ["./extra-skills/nested"]}),
+        encoding="utf-8",
+    )
+    write_skill(p_native / "skills", "native-one", "Default plugin skill.")
+    write_skill(p_native / "extra-skills", "nested", "Custom path skill.")
+
+    # .gemini-plugin manifest with frontmatter name differing from folder
+    p_gem = gcfg / "plugins" / "gem-kit"
+    (p_gem / ".gemini-plugin").mkdir(parents=True)
+    (p_gem / ".gemini-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "gem-kit"}), encoding="utf-8"
+    )
+    custom_dir = p_gem / "skills" / "folder-alias"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "SKILL.md").write_text(
+        "---\nname: fm-name\ndescription: Frontmatter name wins.\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    # Disabled plugin via manifest flag
+    p_off = gcfg / "plugins" / "off-kit"
+    p_off.mkdir(parents=True)
+    (p_off / "plugin.json").write_text(
+        json.dumps({"name": "off-kit", "disabled": True}), encoding="utf-8"
+    )
+    write_skill(p_off / "skills", "disabled-skill", "Must be skipped.")
+
+    # Agent Plugins schema ignores native `skills` list
+    p_spec = gcfg / "plugins" / "spec-kit"
+    p_spec.mkdir(parents=True)
+    (p_spec / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+                "name": "spec-kit",
+                "skills": ["./extra"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    write_skill(p_spec / "skills", "spec-default", "Loaded from skills/.")
+    write_skill(p_spec / "extra", "spec-extra", "Ignored under agent-plugins schema.")
+
+    # Shared external plugins referenced through .agents/plugins.json include_only
+    shared_plugins = project / "repo-plugins"
+    p_sr = shared_plugins / "skill-router"
+    (p_sr / ".antigravity-plugin").mkdir(parents=True)
+    (p_sr / ".antigravity-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "skill-router"}), encoding="utf-8"
+    )
+    write_skill(p_sr / "skills", "skill-router", "Routes requests.")
+    p_other = shared_plugins / "other-plugin"
+    p_other.mkdir(parents=True)
+    (p_other / "plugin.json").write_text(
+        json.dumps({"name": "other-plugin"}), encoding="utf-8"
+    )
+    write_skill(p_other / "skills", "other-skill", "Excluded by include_only.")
+    (project / ".agents" / "plugins.json").write_text(
+        json.dumps(
+            {"entries": [{"path": "repo-plugins", "include_only": ["skill-router"]}]}
+        ),
+        encoding="utf-8",
+    )
+
+    # skills.json with inherits and exclude
+    ext_skills = env / "ext-skills"
+    write_skill(ext_skills, "kept-ext", "Inherited skill.")
+    write_skill(ext_skills, "drop-ext", "Excluded skill.")
+    base_manifest = env / "base-skills.json"
+    base_manifest.write_text(
+        json.dumps({"entries": [{"path": str(ext_skills)}]}), encoding="utf-8"
+    )
+    (project / ".agents" / "skills.json").write_text(
+        json.dumps(
+            {
+                "inherits": [
+                    {"path": str(base_manifest), "exclude": ["drop-ext"]}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return project
+
+
+def test_agy_build_index_precedence_and_json_configs(agy_library: Path) -> None:
+    index = js.build_index(agy_library, host="agy")
+    by_name = {s["name"]: s for s in index["skills"]}
+
+    assert index["host"] == "agy"
+    assert sorted(by_name) == [
+        "cli-tool",
+        "fm-name",
+        "global-only",
+        "kept-ext",
+        "native-one",
+        "nested",
+        "shared",
+        "skill-router",
+        "spec-default",
+    ]
+    assert by_name["shared"]["desc"] == "Workspace wins."
+    assert by_name["shared"]["source"] == "project"
+    assert by_name["skill-router"]["source"] == "plugin:skill-router"
+    assert by_name["native-one"]["source"] == "plugin:native-kit"
+    assert by_name["nested"]["source"] == "plugin:native-kit"
+    assert by_name["fm-name"]["source"] == "plugin:gem-kit"
+    assert by_name["kept-ext"]["source"] == "project"
+
+
+def test_agy_cli_enabled_plugins_overrides_manifest_disabled(
+    agy_library: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gcfg = Path(os.environ["GEMINI_HOME"]) / "config"
+    native_path = (gcfg / "plugins" / "native-kit").resolve()
+    off_path = (gcfg / "plugins" / "off-kit").resolve()
+    fake_bin = tmp_path / "agy-bin"
+    fake_bin.mkdir()
+    fake_agy = fake_bin / "agy"
+    payload = json.dumps(
+        [
+            {"name": "native-kit", "path": str(native_path), "enabled": False},
+            {"name": "off-kit", "path": str(off_path), "enabled": True},
+        ]
+    )
+    fake_agy.write_text(f"#!/bin/sh\nprintf '%s\\n' '{payload}'\n")
+    fake_agy.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin))
+
+    enabled_map = js._agy_cli_enabled_plugins(run=True)
+    assert enabled_map == {native_path: False, off_path: True}
+
+    monkeypatch.setattr(js, "_agy_cli_enabled_plugins", lambda run=None: enabled_map)
+    by_name = {s["name"]: s for s in js.build_index(agy_library, host="agy")["skills"]}
+    assert "native-one" not in by_name
+    assert "disabled-skill" in by_name
+
+
+def test_agy_index_rebuilds_when_skill_changes(agy_library: Path) -> None:
+    first = js.load_index(agy_library, host="agy")
+    time.sleep(0.01)
+    write_skill(agy_library / ".agents" / "skills", "brand-new", "Added later.")
+    second = js.load_index(agy_library, host="agy")
+    assert len(second["skills"]) == len(first["skills"]) + 1
+
+
+def test_agy_pre_invocation_hook_routes_only_on_turn_start(
+    agy_library: Path, jev: dict, tmp_path: Path
+) -> None:
+    jev["responder"] = answers_for("skill-router", {"skill-router": 0.92})
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT"})
+        + "\n"
+        + json.dumps({"source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE"})
+        + "\n",
+        encoding="utf-8",
+    )
+    event = {
+        "hookEventName": "PreInvocation",
+        "invocationNum": 0,
+        "lastUserInput": "Route this request to the right skill please.",
+        "cwd": str(agy_library),
+        "transcriptPath": str(transcript),
+    }
+
+    matched = json.loads(js.run_hook(json.dumps(event), 2000, host="agy"))
+    msg = matched["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "`skill-router`" in msg
+    assert "read_file" in msg
+    assert "SKILL.md" in msg
+    assert len(jev["requests"]) == 2
+
+    # Subsequent invocation in the same turn is a no-op
+    followup = {**event, "invocationNum": 1}
+    assert js.run_hook(json.dumps(followup), 2000, host="agy") == "{}"
+    assert len(jev["requests"]) == 2
+
+    # Non-human wakeup transcript is skipped
+    wakeup_tx = tmp_path / "wakeup.jsonl"
+    wakeup_tx.write_text(
+        json.dumps({"source": "SYSTEM", "type": "SYSTEM_MESSAGE"}) + "\n",
+        encoding="utf-8",
+    )
+    assert (
+        js.run_hook(
+            json.dumps({**event, "transcriptPath": str(wakeup_tx)}), 2000, host="agy"
+        )
+        == "{}"
+    )
+    assert len(jev["requests"]) == 2
+
+    # Short prompt, slash command, invalid JSON, and fallback all return "{}"
+    for bad in (
+        json.dumps({**event, "lastUserInput": "hi"}),
+        json.dumps({**event, "lastUserInput": "/help me please"}),
+        "not json",
+    ):
+        assert js.run_hook(bad, 2000, host="agy") == "{}"
+
+    jev["responder"] = answers_for("skill-router", {"skill-router": 0.2})
+    assert js.run_hook(json.dumps(event), 2000, host="agy") == "{}"
+
+
+def test_agy_portable_user_prompt_submit_hook(agy_library: Path, jev: dict) -> None:
+    jev["responder"] = answers_for("skill-router", {"skill-router": 0.88})
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Route this request to the right skill please.",
+        "cwd": str(agy_library),
+    }
+
+    matched = json.loads(js.run_hook(json.dumps(event), 2000, host="agy"))
+    assert "`skill-router`" in matched["additional_context"]
+    assert "read_file" in matched["additional_context"]
+
+    jev["responder"] = answers_for("skill-router", {"skill-router": 0.2})
+    assert js.run_hook(json.dumps(event), 2000, host="agy") == ""
+
+
+def test_agy_auto_on_off_preserves_sibling_hooks_and_rejects_local_scope(
+    agy_library: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = js.settings_files(agy_library, host="agy")
+    user_hooks = files["user"]
+    user_hooks.parent.mkdir(parents=True, exist_ok=True)
+    sibling = {
+        "user-prompt-submit": {
+            "PreInvocation": [{"type": "command", "command": "echo sibling"}]
+        }
+    }
+    user_hooks.write_text(json.dumps(sibling, indent=2) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as bad_scope:
+        js.main(
+            [
+                "--host",
+                "agy",
+                "--project",
+                str(agy_library),
+                "auto",
+                "on",
+                "--scope",
+                "local",
+            ]
+        )
+    assert bad_scope.value.code == 2
+
+    # Default scope on agy is project (.agents/hooks.json)
+    js.main(
+        [
+            "--host",
+            "agy",
+            "--project",
+            str(agy_library),
+            "--provider",
+            "gemini",
+            "--model",
+            "gemini-decision-2",
+            "auto",
+            "on",
+        ]
+    )
+    proj_data = json.loads(files["project"].read_text(encoding="utf-8"))
+    cmd = proj_data["skill-router"]["PreInvocation"][0]["command"]
+    assert "--host=agy" in cmd
+    assert "--provider=gemini" in cmd
+    assert "--model=gemini-decision-2" in cmd
+    assert cmd.endswith(" hook")
+    assert js.auto_enabled(files["project"], host="agy") is True
+
+    # Enable user scope too, then clear all scopes with `auto off`
+    js.main(
+        [
+            "--host",
+            "agy",
+            "--project",
+            str(agy_library),
+            "auto",
+            "on",
+            "--scope",
+            "user",
+        ]
+    )
+    assert js.auto_enabled(user_hooks, host="agy") is True
+    assert "user-prompt-submit" in json.loads(user_hooks.read_text(encoding="utf-8"))
+
+    js.main(["--host", "agy", "--project", str(agy_library), "auto", "off"])
+    assert js.auto_enabled(files["project"], host="agy") is False
+    assert js.auto_enabled(user_hooks, host="agy") is False
+    assert json.loads(user_hooks.read_text(encoding="utf-8")) == sibling
+    assert "automatic routing: OFF" in capsys.readouterr().out

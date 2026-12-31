@@ -25,9 +25,12 @@ and a gcloud login instead (see "Choosing the provider"). Never print or read an
 of the keys or tokens yourself; the script reads them.
 
 State (the installed copy of the script, the index, the validation cases, the
-log) lives in `~/.claude/skill-router/`. `CLAUDE_CONFIG_DIR` or `SKILL_ROUTER_HOME`
-moves it; `setup` prints the real location, and that is the path to use wherever
-this document writes `~/.claude/skill-router/`.
+log) lives in `~/.claude/skill-router/` on Claude Code (`CLAUDE_CONFIG_DIR` moves
+it) or `~/.gemini/skill-router/` on Antigravity (`GEMINI_HOME` moves it).
+`SKILL_ROUTER_HOME` overrides both; `setup` prints the real location, and that
+is the path to use wherever this document writes `~/.claude/skill-router/`. Pass
+`--host agy` (or `--host claude`) before the command when auto-detection needs
+an override.
 
 ## Route a request
 
@@ -44,10 +47,12 @@ decision: load (match; 412 ms)
 Pass the request verbatim. Jev judges the user's own words, and a paraphrase
 changes the evidence it sees.
 
-- **`decision: load`**: load that skill with the Skill tool, tell the user in one
-  line (`Skill: <name> (Jev confidence 91%)`), then do the task. Do not load
-  other skills "just in case"; avoiding that is the reason the router exists.
-  Load another one later only if the work clearly turns out to need it.
+- **`decision: load`**: load that skill before starting—with the Skill tool in
+  Claude Code, or by reading its `SKILL.md` with `read_file` in Antigravity—tell
+  the user in one line (`Skill: <name> (Jev confidence 91%)`), then do the task.
+  Do not load other skills "just in case"; avoiding that is the reason the
+  router exists. Load another one later only if the work clearly turns out to
+  need it.
 - **`decision: fallback`**: choose skills as you would without this router. This
   covers every non-match: confidence under 70%, no suitable skill (`skill: None`),
   a Jev error, a timeout, a missing API key, an unknown provider name. The
@@ -150,11 +155,16 @@ enables it.
 1. **Tell the user what leaves the machine and to which provider** (see "What
    leaves the machine"), unless they already asked for routing with Jev through
    that provider, which is the permission.
-2. **Install and index.** Run `$ROUTER setup`. It copies the script to
-   `~/.claude/skill-router/skill_router.py` (a stable path for the hook and for
-   commands the user types), scans the installed skills (personal, project and
-   enabled plugins, including slash commands), writes the compact directory, and
-   prints whether automatic routing is on.
+2. **Install and index.** Run `$ROUTER setup`. It copies the script to the
+   host's state directory (`~/.claude/skill-router/skill_router.py` or
+   `~/.gemini/skill-router/skill_router.py`, a stable path for the hook and for
+   commands the user types), scans the installed skills (Claude Code: personal,
+   project and enabled plugins, including slash commands; Antigravity: workspace
+   `.agents/skills`, `.agents/skills.json`, `.agents/plugins`,
+   `.agents/plugins.json`, `~/.gemini/config/skills`,
+   `~/.gemini/antigravity-cli/skills`, `~/.gemini/config/plugins`,
+   `~/.gemini/config/skills.json`, and `~/.gemini/config/plugins.json`), writes
+   the compact directory, and prints whether automatic routing is on.
 3. **Make the directory match what this session can load.** `$ROUTER list` prints
    every indexed skill as `name [domain]: one-line purpose`. The scan only sees
    skills that exist as files, so compare it with your own available-skills
@@ -233,20 +243,23 @@ work when a category does not suit the workspace.
 
 ## Automatic mode
 
-`$ROUTER auto on` registers a `UserPromptSubmit` hook that routes every prompt and,
-on a match of 70% or more, adds one line to the turn naming the skill and its
-confidence. When such a `<skill-router>` note appears, treat it like a
-`decision: load` result, unless it plainly does not fit what the user asked.
-Without a note, select skills normally. The hook prints nothing on a fallback, on
-slash commands, on very short prompts, and on prompts not typed by the user.
+`$ROUTER auto on` registers a prompt hook (`UserPromptSubmit` on Claude Code,
+`PreInvocation` on Antigravity) that routes every prompt and, on a match of 70%
+or more, adds one line to the turn naming the skill and its confidence. When
+such a `<skill-router>` note appears, treat it like a `decision: load` result,
+unless it plainly does not fit what the user asked. Without a note, select
+skills normally. The hook prints nothing (or `{}` on Antigravity) on a fallback,
+on slash commands, on very short prompts, and on non-human wakeups.
 
-- `auto on` writes one scope: `--scope local` (default;
+- On Claude Code, `auto on` writes one scope: `--scope local` (default;
   `.claude/settings.local.json`, this workspace and this user only),
-  `--scope project`, or `--scope user` (every workspace). `auto off` without a
-  scope removes the hook from all three, and `auto status` names the scopes in
-  which it is on.
+  `--scope project`, or `--scope user` (every workspace). On Antigravity, it
+  writes `--scope project` (default; `.agents/hooks.json`) or `--scope user`
+  (`~/.gemini/config/hooks.json`); `--scope local` is not supported. `auto off`
+  without a scope removes the hook from every scope of the active host, and
+  `auto status` names the scopes in which it is on.
 - It applies to sessions started after the change. `/hooks` shows whether a
-  running session has it.
+  running session has the hook.
 - Latency: two small requests on one connection, about 0.4 s per routed prompt
   (about 0.8 s through OpenRouter or Gemini) and about 0.05 s for a skipped one, cut off
   at `SKILL_ROUTER_TIMEOUT_MS`
@@ -308,10 +321,12 @@ of the questions:
    the `fits` score? Read `references/design.md` for what each number means, how
    large directories are split into domain groups, and which changes are safe.
 
-Environment switches: `SKILL_ROUTER_PROVIDER` (`typesafe`, `openrouter`,
+Environment switches: `SKILL_ROUTER_HOST` (`claude` or `agy`),
+`SKILL_ROUTER_PROVIDER` (`typesafe`, `openrouter`,
 `gemini` or `vertex`), `SKILL_ROUTER_VERTEX_PROJECT`, `SKILL_ROUTER_TIMEOUT_MS`,
 `SKILL_ROUTER_TYPESAFE_MODEL`, `SKILL_ROUTER_OPENROUTER_MODEL`,
 `SKILL_ROUTER_GEMINI_MODEL`, `SKILL_ROUTER_VERTEX_MODEL` and
 `SKILL_ROUTER_MODEL` (pin a version once thresholds matter to you; the default
 alias moves with releases, see "Choosing the model"), `SKILL_ROUTER_HOME` (state
-directory), `--project <dir>`.
+directory), `GEMINI_HOME` (Antigravity root, default `~/.gemini`),
+`--project <dir>`.
