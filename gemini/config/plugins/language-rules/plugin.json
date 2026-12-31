@@ -1,0 +1,6 @@
+{
+  "name": "language-rules",
+  "displayName": "Language Rules",
+  "version": "1.0.0",
+  "description": "Glob-triggered Go, Python, and Rust coding standards and tooling rules for Antigravity."
+}
