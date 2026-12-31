@@ -170,7 +170,8 @@
     "codemender-security@codemender-security": true,
     "astryx@astryx": true,
     "egm@egm": true,
-    "skill-router@zchee-agent": true
+    "skill-router@zchee-agent": true,
+    "sync-upstream@zchee-agent": true
   },
   "extraKnownMarketplaces": {
     "goland-claude-marketplace": {
