@@ -14,6 +14,7 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -2930,3 +2931,72 @@ def test_agy_auto_on_off_preserves_sibling_hooks_and_rejects_local_scope(
     assert js.auto_enabled(user_hooks, host="agy") is False
     assert json.loads(user_hooks.read_text(encoding="utf-8")) == sibling
     assert "automatic routing: OFF" in capsys.readouterr().out
+
+
+def test_setup_via_symlinked_gemini_plugin_installs_under_gemini_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    plugin_scripts = (
+        repo / "plugins" / "skill-router" / "skills" / "skill-router" / "scripts"
+    )
+    plugin_scripts.mkdir(parents=True)
+    shutil.copyfile(js.__file__, plugin_scripts / "skill_router.py")
+
+    repo_gcfg_plugins = repo / "gemini" / "config" / "plugins"
+    repo_gcfg_plugins.mkdir(parents=True)
+    (repo_gcfg_plugins / "skill-router").symlink_to(repo / "plugins" / "skill-router")
+
+    repo_claude = repo / "claude"
+    repo_claude.mkdir(parents=True)
+
+    home = tmp_path / "home"
+    gemini_home = home / ".gemini"
+    gemini_home.mkdir(parents=True)
+    (gemini_home / "config").symlink_to(repo / "gemini" / "config")
+    claude_home = home / ".claude"
+    claude_home.symlink_to(repo_claude)
+
+    invoked = (
+        gemini_home
+        / "config"
+        / "plugins"
+        / "skill-router"
+        / "skills"
+        / "skill-router"
+        / "scripts"
+        / "skill_router.py"
+    )
+    sub_env = os.environ.copy()
+    sub_env.pop("SKILL_ROUTER_HOME", None)
+    sub_env.pop("SKILL_ROUTER_HOST", None)
+    for marker in js.AGY_ENV_MARKERS:
+        sub_env.pop(marker, None)
+    sub_env["GEMINI_HOME"] = str(gemini_home)
+    sub_env["CLAUDE_CONFIG_DIR"] = str(claude_home)
+    sub_env["CLAUDECODE"] = "1"
+
+    done = subprocess.run(
+        [sys.executable, str(invoked), "setup"],
+        capture_output=True,
+        text=True,
+        env=sub_env,
+        cwd=str(tmp_path),
+        timeout=30,
+    )
+
+    expected = gemini_home / "skill-router" / "skill_router.py"
+    assert done.returncode == 0, done.stderr
+    assert f"installed: {expected}" in done.stdout
+    assert expected.is_file()
+    assert not (claude_home / "skill-router" / "skill_router.py").exists()
+
+    # Resolved targets under linked config directories still match their host.
+    monkeypatch.setenv("GEMINI_HOME", str(gemini_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
+    real_gemini_script = (
+        repo / "gemini" / "config" / "plugins" / "real-plugin" / "skill_router.py"
+    )
+    real_claude_script = repo_claude / "skill-router" / "skill_router.py"
+    assert js.resolve_host(script_path=real_gemini_script) == "agy"
+    assert js.resolve_host(script_path=real_claude_script) == "claude"

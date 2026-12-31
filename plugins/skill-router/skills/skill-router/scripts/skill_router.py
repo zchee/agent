@@ -551,13 +551,47 @@ def config_dir(host: str | None = None) -> Path:
     return gemini_config_dir() if host == "agy" else claude_config_dir()
 
 
+def _path_under(path: Path, root: Path) -> bool:
+    try:
+        return path.is_relative_to(root)
+    except ValueError:
+        return False
+
+
+def _classify_script_path(
+    script: Path,
+    gemini_roots: tuple[Path, ...],
+    claude_roots: tuple[Path, ...],
+) -> str | None:
+    if any(_path_under(script, root) for root in gemini_roots):
+        return "agy"
+    if any(_path_under(script, root) for root in claude_roots):
+        return "claude"
+    if any(part in script.parts for part in AGY_DOT_DIRS):
+        return "agy"
+    if "claude-agent-plugins" in script.parts or ".claude" in script.parts:
+        return "claude"
+    return None
+
+
+def _resolved_roots(*paths: Path) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    for path in paths:
+        try:
+            roots.append(path.resolve())
+        except OSError:
+            continue
+    return tuple(roots)
+
+
 def resolve_host(
     explicit: str | None = None, script_path: Path | None = None
 ) -> str:
     """Return the host name ('claude' or 'agy').
 
-    Order: explicit argument or SKILL_ROUTER_HOST, installed/plugin location of
-    the script, active session environment variables, then 'claude'.
+    Order: explicit argument or SKILL_ROUTER_HOST, logical then resolved
+    installed/plugin location of the script, active session environment
+    variables, then 'claude'.
     """
     raw = (explicit or os.environ.get("SKILL_ROUTER_HOST") or "").strip().lower()
     if raw:
@@ -565,21 +599,28 @@ def resolve_host(
         if normalized is None:
             raise JevError(f"unknown host {raw[:32]!r}, expected claude or agy")
         return normalized
-    script = (script_path or Path(__file__)).resolve()
+    raw_script = script_path or Path(__file__)
+    g_dir, g_cfg, c_dir = gemini_dir(), gemini_config_dir(), claude_config_dir()
+    logical = Path(os.path.abspath(raw_script))
+    logical_match = _classify_script_path(
+        logical,
+        (Path(os.path.abspath(g_dir)), Path(os.path.abspath(g_cfg))),
+        (Path(os.path.abspath(c_dir)),),
+    )
+    if logical_match is not None:
+        return logical_match
     try:
-        if script.is_relative_to(gemini_dir().resolve()):
-            return "agy"
-    except (OSError, ValueError):
-        pass
-    if ".agents" in script.parts:
-        return "agy"
-    try:
-        if script.is_relative_to(claude_config_dir().resolve()):
-            return "claude"
-    except (OSError, ValueError):
-        pass
-    if "claude-agent-plugins" in script.parts or ".claude" in script.parts:
-        return "claude"
+        resolved = logical.resolve()
+    except OSError:
+        resolved = None
+    if resolved is not None:
+        resolved_match = _classify_script_path(
+            resolved,
+            _resolved_roots(g_dir, g_cfg),
+            _resolved_roots(c_dir),
+        )
+        if resolved_match is not None:
+            return resolved_match
     if any(os.environ.get(name) for name in CLAUDE_ENV_MARKERS):
         return "claude"
     if any(os.environ.get(name) for name in AGY_ENV_MARKERS):
