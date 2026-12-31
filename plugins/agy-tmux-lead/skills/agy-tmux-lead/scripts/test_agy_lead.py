@@ -12,6 +12,8 @@ daemon file nor a real token is read.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import stat
@@ -134,6 +136,7 @@ class FakeAgy:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
+        self._server.block_on_close = False
         self.port = self._server.server_address[1]
         threading.Thread(
             target=self._server.serve_forever,
@@ -206,6 +209,53 @@ STEPS = [
 ]
 
 
+RULE = "\u2500" * 60
+SCREEN = "\n".join(
+    [
+        "> Owner asks for the feature.",
+        "  Working on it.",
+        RULE,
+        "> Lead (advisor). advice: check the lock order.",
+        "\u25cf Bash(go test ./...) (ctrl+o to expand)",
+        RULE * 2,
+        "> Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
+        RULE * 2,
+        "? for shortcuts      \u25cf 1 active",
+    ]
+)
+COMMANDS = [
+    {
+        "info": {"name": name, "modelFacingText": f"<{name} instructions>"},
+        "title": name,
+        "description": f"about {name}",
+    }
+    for name in ("boost", "swarm", "teamwork", "help")
+]
+
+
+@dataclass
+class FakeTmux:
+    """Stands in for the tmux command: panes with a command, a directory, a screen."""
+
+    panes: dict[str, dict[str, str]] = field(default_factory=dict)
+    calls: list[tuple[str, ...]] = field(default_factory=list)
+
+    def __call__(self, socket_name: str, *arguments: str) -> tuple[int, str]:
+        self.calls.append((socket_name, *arguments))
+        pane = self.panes.get(arguments[arguments.index("-t") + 1])
+        if pane is None:
+            return 1, ""
+        if arguments[0] == "display-message":
+            return 0, f"{pane['command']}\t{pane['path']}\n"
+        if arguments[0] == "capture-pane":
+            return 0, pane["screen"]
+        return 1, ""
+
+    def verbs(self) -> list[str]:
+        """The tmux subcommands that were run, in order."""
+        return [call[1] for call in self.calls]
+
+
 @dataclass
 class Env:
     """Everything a test needs to drive the helper against the fake server."""
@@ -215,6 +265,12 @@ class Env:
     state: Path
     ledger: Path
     daemon_file: Path
+    tmux: FakeTmux = field(default_factory=FakeTmux)
+    steps: list[dict] = field(default_factory=lambda: list(STEPS))
+    summaries: dict[str, dict] = field(default_factory=dict)
+    queued: list[dict] = field(default_factory=list)
+    send_mode: str = "deliver"
+    send_result: object = None
 
     def write_daemon(self, **overrides: object) -> None:
         """Rewrite the daemon file, keeping it private to the user."""
@@ -243,10 +299,56 @@ class Env:
         )
         return target
 
+    def listing(self, body: dict) -> dict:
+        """GetAllCascadeTrajectories: the summaries, with the live step count."""
+        self.summaries[CONV]["stepCount"] = len(self.steps)
+        return {"trajectorySummaries": self.summaries}
+
+    def on_send(self, body: dict) -> object:
+        """SendUserCascadeMessage: deliver, queue or silently drop the message."""
+        if self.send_result is not None:
+            return self.send_result
+        text = "".join(str(item.get("text", "")) for item in body["items"]).strip()
+        message_id = body.get("clientMessageId", "")
+        if self.send_mode == "deliver":
+            self.steps.append(user_step(text, message_id))
+        elif self.send_mode == "queue":
+            payload = b"\x08\x0e" + message_id.encode() + text.encode()
+            self.queued.append(
+                {
+                    "id": "0f0f0f0f-0000-4000-8000-000000000001",
+                    "sender": "user",
+                    "deliveryStrategy": body.get("deliveryStrategy"),
+                    "stepPayload": base64.b64encode(payload).decode().rstrip("="),
+                }
+            )
+        return {}
+
+    def state_stream(self, body: dict) -> Iterator[object]:
+        """StreamAgentStateUpdates: one snapshot, then the stream stays open."""
+        update: dict = {"status": self.summaries[CONV]["status"]}
+        if self.queued:
+            update["pendingAgentMessagesUpdate"] = {
+                "pendingAgentMessages": list(self.queued),
+                "totalLength": len(self.queued),
+            }
+        yield {"update": update}
+        yield 3.0
+
+    def sends(self) -> list[dict]:
+        """Bodies of the send requests the server received."""
+        return self.fake.bodies("SendUserCascadeMessage")
+
+    def message_file(self, text: str) -> str:
+        """Write a message body to a file and return its path."""
+        path = self.ledger.parent / "message.txt"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
-    """A fake agy home, a state directory and a running fake server."""
+    """A fake agy home, a state directory, a fake tmux and a running fake server."""
     home = tmp_path / "agy-home"
     (home / "daemon").mkdir(parents=True)
     (home / "presence").mkdir()
@@ -256,21 +358,37 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     ledger.write_text("one\n", encoding="utf-8")
     fake = FakeAgy()
     fake.start()
-    fake.unary["GetAllCascadeTrajectories"] = lambda body: {
-        "trajectorySummaries": {CONV: summary(), OTHER: summary()}
+    result = Env(
+        fake, home, tmp_path / "state", ledger, home / "daemon" / "cli-server.json"
+    )
+    result.summaries = {
+        CONV: summary(),
+        OTHER: summary(
+            workspaces=[{"workspaceFolderAbsoluteUri": "file:///work/other"}],
+            lastUserInputTime="2026-12-30T10:00:00.000000Z",
+        ),
     }
+    result.tmux.panes["lead:0"] = {
+        "command": "agy",
+        "path": WORKSPACE,
+        "screen": SCREEN,
+    }
+    fake.unary["GetAllCascadeTrajectories"] = result.listing
     fake.unary["GetCascadeTrajectorySteps"] = lambda body: {
-        "steps": STEPS[int(body.get("stepOffset", 0)) :]
+        "steps": result.steps[int(body.get("stepOffset", 0)) :]
     }
+    fake.unary["GetSlashCommands"] = lambda body: {"commands": COMMANDS}
+    fake.unary["SendUserCascadeMessage"] = result.on_send
+    fake.streams["StreamAgentStateUpdates"] = result.state_stream
     monkeypatch.setenv("AGY_LEAD_AGY_HOME", str(home))
     monkeypatch.setenv("AGY_LEAD_HOME", str(tmp_path / "state"))
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid()])
     monkeypatch.setattr(al, "listener_pids", lambda port: [os.getpid()])
-    result = Env(
-        fake, home, tmp_path / "state", ledger, home / "daemon" / "cli-server.json"
-    )
+    monkeypatch.setattr(al, "tmux", result.tmux)
+    monkeypatch.setattr(al, "CONFIRM_SECONDS", 0.4)
+    monkeypatch.setattr(al, "CONFIRM_POLL_SECONDS", 0.05)
     result.write_daemon()
     yield result
     fake.stop()
@@ -1183,9 +1301,663 @@ def test_unexpected_exception_does_not_print_the_token(
     def boom(*args: object, **kwargs: object) -> object:
         raise RuntimeError(f"internal detail {TOKEN}")
 
-    monkeypatch.setattr(al, "conversation_summary", boom)
+    monkeypatch.setattr(al, "list_summaries", boom)
 
     code, out, err = run(capsys, "status", "--ledger", str(env.ledger))
 
     assert code != 0
     assert TOKEN not in out + err
+
+
+# --- matching a conversation to what the pane shows ---------------------------------
+
+
+def screen_of(*lines: str) -> str:
+    """A pane capture: the given lines above agy's input box."""
+    box = [RULE * 2, "> Accept-edits mode: file edits auto-approved", RULE * 2]
+    return "\n".join([*lines, *box, "? for shortcuts"])
+
+
+def test_screen_with_the_last_user_message_matches() -> None:
+    assert al.match_screen(SCREEN, STEPS) == "match"
+
+
+def test_screen_without_user_messages_matches_on_recent_agent_text() -> None:
+    steps = [*STEPS, agent_step("The lock order is wrong in three places, fixing.")]
+    screen = screen_of("  The lock order is wrong in three places, fixing.")
+
+    assert al.match_screen(screen, steps) == "match"
+
+
+def test_wrapped_and_decorated_text_still_matches() -> None:
+    steps = [agent_step("**Result**: the `flush()` call must come before the unlock.")]
+    screen = screen_of(
+        "  \u2502 Result: the flush() call must come",
+        "  \u2502   before the unlock.",
+    )
+
+    assert al.match_screen(screen, steps) == "match"
+
+
+def test_screen_showing_a_user_message_of_another_conversation_is_a_mismatch() -> None:
+    screen = screen_of(
+        "> Owner asks for the feature.",
+        "  Working on it.",
+        "> Please review the migration script instead.",
+    )
+
+    assert al.match_screen(screen, STEPS) == "mismatch"
+
+
+def test_draft_in_the_input_box_is_not_a_user_message() -> None:
+    lines = SCREEN.splitlines()
+    lines[6] = "> something the owner is still typing right now"
+
+    assert al.match_screen("\n".join(lines), STEPS) == "match"
+
+
+def test_slash_command_before_the_label_on_screen_still_matches() -> None:
+    steps = [
+        user_step("Lead (advisor). ruling: stop and re-read the brief, section two.")
+    ]
+    screen = screen_of(
+        "> /boost Lead (advisor). ruling: stop and re-read the brief, section two."
+    )
+
+    assert al.match_screen(screen, steps) == "match"
+
+
+def test_long_user_message_cut_by_the_pane_width_still_matches() -> None:
+    steps = [user_step("Lead (advisor). ruling: " + "word " * 80)]
+    screen = screen_of("> Lead (advisor). ruling: " + "word " * 12)
+
+    assert al.match_screen(screen, steps) == "match"
+
+
+def test_screen_with_nothing_recognisable_is_undecidable() -> None:
+    screen = screen_of("  + added line", "  - removed line", "  @@ -1,4 +1,4 @@")
+
+    assert al.match_screen(screen, STEPS) == "undecidable"
+
+
+def test_short_common_text_does_not_count_as_a_match() -> None:
+    steps = [agent_step("Done."), agent_step("OK")]
+    screen = screen_of("  Done.", "  OK")
+
+    assert al.match_screen(screen, steps) == "undecidable"
+
+
+def test_only_recent_steps_are_used_for_agent_text() -> None:
+    old = agent_step("A very distinctive sentence from long ago in this conversation.")
+    steps = [
+        old,
+        *[agent_step(f"Later reply number {n} with enough text.") for n in range(20)],
+    ]
+    screen = screen_of(
+        "  A very distinctive sentence from long ago in this conversation."
+    )
+
+    assert al.match_screen(screen, steps) == "undecidable"
+
+
+# --- bind ------------------------------------------------------------------------------
+
+
+def bind_args(env: Env, conversation: str = CONV, pane: str = "lead:0") -> list[str]:
+    """Arguments of a bind command for the environment's ledger."""
+    return [
+        "bind",
+        "--conversation",
+        conversation,
+        "--pane",
+        pane,
+        "--ledger",
+        str(env.ledger),
+    ]
+
+
+def test_bind_records_the_conversation_for_the_ledger(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = run(capsys, *bind_args(env))
+
+    binding = al.load_binding(env.ledger)
+    assert code == 0
+    assert f"bound {CONV[:8]}" in out
+    assert (binding.conversation, binding.pane, binding.workspace) == (
+        CONV,
+        "lead:0",
+        WORKSPACE,
+    )
+    assert binding.pending == []
+
+
+def test_bind_runs_the_lock_check_before_any_call(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid() + 1])
+
+    code, _, err = run(capsys, *bind_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert "standalone" in err
+    assert env.fake.requests == []
+    assert not (env.state / "bindings").exists()
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("unlisted", "does not list"),
+        ("not-agy", "not running agy"),
+        ("other-dir", "not a workspace"),
+        ("no-dir", "not a workspace"),
+        ("no-pane", "could not be read"),
+        ("mismatch", "not in the bound conversation"),
+        ("undecidable", "nothing on the pane identifies"),
+        ("twin", "same last user message"),
+    ],
+)
+def test_bind_refuses_when_a_check_fails(
+    env: Env, capsys: pytest.CaptureFixture[str], change: str, expected: str
+) -> None:
+    pane = env.tmux.panes["lead:0"]
+    if change == "unlisted":
+        del env.summaries[CONV]
+        env.fake.unary["GetAllCascadeTrajectories"] = lambda body: {
+            "trajectorySummaries": env.summaries
+        }
+    elif change == "not-agy":
+        pane["command"] = "zsh"
+    elif change == "other-dir":
+        pane["path"] = "/somewhere/else"
+    elif change == "no-dir":
+        pane["path"] = ""
+        env.summaries[CONV]["workspaces"] = [
+            {"workspaceFolderAbsoluteUri": f"file://{os.getcwd()}"},
+            {"workspaceFolderAbsoluteUri": "vscode-remote://host/work/repo"},
+        ]
+    elif change == "no-pane":
+        env.tmux.panes.clear()
+    elif change == "mismatch":
+        pane["screen"] = screen_of(
+            "> A request that belongs to some other conversation."
+        )
+    elif change == "undecidable":
+        pane["screen"] = screen_of("  nothing useful")
+    elif change == "twin":
+        env.summaries[OTHER] = summary()
+
+    code, _, err = run(capsys, *bind_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert expected in err
+    assert not (env.state / "bindings").exists()
+    assert env.sends() == []
+
+
+def test_bind_accepts_the_same_last_message_time_in_another_workspace(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.summaries[OTHER]["lastUserInputTime"] = env.summaries[CONV]["lastUserInputTime"]
+
+    code, _, _ = run(capsys, *bind_args(env))
+
+    assert code == 0
+
+
+def test_bind_resolves_the_pane_directory_before_comparing(
+    env: Env, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    real = tmp_path / "real-workspace"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    env.summaries[CONV]["workspaces"] = [
+        {"workspaceFolderAbsoluteUri": f"file://{link}"}
+    ]
+    env.tmux.panes["lead:0"]["path"] = str(real)
+
+    code, _, _ = run(capsys, *bind_args(env))
+
+    assert code == 0
+
+
+@pytest.mark.parametrize("pane", ["-t", "--evil", "", "a b", "x;y"])
+def test_bind_rejects_a_pane_name_tmux_could_read_as_an_option(
+    env: Env, capsys: pytest.CaptureFixture[str], pane: str
+) -> None:
+    try:
+        code: object = al.main(bind_args(env, pane=pane))
+    except SystemExit as stop:
+        code = stop.code
+
+    assert code not in (0, None)
+    assert env.tmux.calls == []
+    assert not (env.state / "bindings").exists()
+
+
+def test_bind_keeps_the_tmux_socket_for_later_commands(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, _ = run(capsys, *bind_args(env), "--tmux-socket", "scratch")
+
+    assert code == 0
+    assert al.load_binding(env.ledger).tmux_socket == "scratch"
+    assert {call[0] for call in env.tmux.calls} == {"scratch"}
+
+
+# --- send over RPC -----------------------------------------------------------------------
+
+
+def send_args(env: Env, text: str = "check the lock order", *extra: str) -> list[str]:
+    """Arguments of a send command for the environment's ledger."""
+    base = ["send", "--ledger", str(env.ledger), "--kind", "ruling", "--slash", "boost"]
+    return [*base, "--text-file", env.message_file(text), *extra]
+
+
+def test_send_delivers_and_reports_the_step(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    code, out, _ = run(capsys, *send_args(env))
+
+    assert code == 0
+    assert out.strip() == "accepted step=4"
+    assert len(env.sends()) == 1
+
+
+def test_send_request_has_exactly_the_documented_fields(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    run(capsys, *send_args(env))
+
+    body = env.sends()[0]
+    assert set(body) == {"cascadeId", "items", "deliveryStrategy", "clientMessageId"}
+    assert body["cascadeId"] == CONV
+    assert body["deliveryStrategy"] == "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"
+    assert body["clientMessageId"].startswith("agy-lead-")
+    assert body["items"] == [
+        {"item": {"slashCommand": {"info": COMMANDS[0]["info"]}}},
+        {"text": " Lead (advisor). ruling: check the lock order"},
+    ]
+
+
+def test_send_when_next_asks_for_the_next_invocation(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    run(capsys, *send_args(env, "stop", "--when", "next"))
+
+    assert (
+        env.sends()[0]["deliveryStrategy"]
+        == "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"
+    )
+
+
+def test_send_advice_is_labelled_as_not_a_ruling(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    args = send_args(env, "consider a table test")
+    args[args.index("ruling")] = "advice"
+
+    run(capsys, *args)
+
+    text = env.sends()[0]["items"][1]["text"]
+    assert text == " Lead (advisor). advice, not a ruling: consider a table test"
+
+
+def test_send_keeps_a_multi_line_body(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    code, _, _ = run(capsys, *send_args(env, "first finding\n\nsecond finding\n"))
+
+    assert code == 0
+    assert env.sends()[0]["items"][1]["text"] == (
+        " Lead (advisor). ruling: first finding\n\nsecond finding"
+    )
+
+
+def test_send_asks_for_slash_commands_of_the_conversations_workspaces(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    run(capsys, *send_args(env))
+
+    assert env.fake.bodies("GetSlashCommands") == [
+        {"cascadeId": CONV, "workspaceUris": [f"file://{WORKSPACE}"]}
+    ]
+
+
+def test_send_of_a_queued_message_reports_queued_and_does_not_resend(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+
+    code, out, _ = run(capsys, *send_args(env))
+
+    pending = al.load_binding(env.ledger).pending
+    assert code == 0
+    assert out.strip() == "accepted queued"
+    assert len(env.sends()) == 1
+    assert [entry.state for entry in pending] == ["queued"]
+    assert pending[0].id == env.sends()[0]["clientMessageId"]
+
+
+def test_queued_entry_of_another_sender_or_message_does_not_count(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "drop"
+    payload = base64.b64encode(b"agy-lead-someone-else task finished").decode()
+    env.queued.append({"id": "x", "sender": f"{CONV}/task-3", "stepPayload": payload})
+    env.queued.append({"id": "y", "sender": "user", "stepPayload": payload})
+    env.queued.append({"id": "z", "sender": "user", "stepPayload": "!!not base64!!"})
+
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_UNCERTAIN
+
+
+def test_send_that_cannot_be_confirmed_is_uncertain_and_not_resent(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "drop"
+
+    code, out, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_UNCERTAIN
+    assert out == ""
+    assert "do not resend" in err
+    assert len(env.sends()) == 1
+    assert env.tmux.verbs().count("send-keys") == 0
+    assert [e.state for e in al.load_binding(env.ledger).pending] == ["unknown"]
+
+
+@pytest.mark.parametrize(
+    ("screen", "expected"),
+    [
+        (
+            screen_of("> A request that belongs to some other conversation."),
+            "not in the bound",
+        ),
+        (screen_of("  nothing useful"), "nothing on the pane identifies"),
+    ],
+)
+def test_send_with_a_stale_binding_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str], screen: str, expected: str
+) -> None:
+    env.bind()
+    env.tmux.panes["lead:0"]["screen"] = screen
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert expected in err
+    assert env.sends() == []
+    assert "GetSlashCommands" not in env.fake.methods()
+
+
+def test_send_after_a_fork_twin_appears_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.summaries[OTHER] = summary()
+
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert env.sends() == []
+
+
+def test_send_to_an_unbound_ledger_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert env.fake.requests == []
+
+
+def test_send_uses_the_binding_of_the_named_ledger_only(
+    env: Env, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    second = tmp_path / "second-ledger.md"
+    second.touch()
+    env.bind(CONV)
+    env.bind(OTHER, second)
+
+    run(capsys, *send_args(env))
+
+    assert [body["cascadeId"] for body in env.sends()] == [CONV]
+
+
+@pytest.mark.parametrize("missing", ["--kind", "--slash", "--ledger", "--text-file"])
+def test_send_without_a_required_part_is_a_usage_error(
+    env: Env, capsys: pytest.CaptureFixture[str], missing: str
+) -> None:
+    env.bind()
+    args = send_args(env)
+    index = args.index(missing)
+    del args[index : index + 2]
+
+    with pytest.raises(SystemExit) as caught:
+        al.main(args)
+
+    assert caught.value.code == 2
+    assert env.fake.requests == []
+
+
+@pytest.mark.parametrize(
+    "value", [("--kind", "order"), ("--slash", "help"), ("--when", "now")]
+)
+def test_send_rejects_values_outside_the_fixed_choices(
+    env: Env, capsys: pytest.CaptureFixture[str], value: tuple[str, str]
+) -> None:
+    env.bind()
+    args = [*send_args(env), *value]
+
+    with pytest.raises(SystemExit):
+        al.main(args)
+
+    assert env.fake.requests == []
+
+
+@pytest.mark.parametrize("text", ["", "   \n\t\n"])
+def test_send_with_an_empty_body_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    env.bind()
+
+    code, _, err = run(capsys, *send_args(env, text))
+
+    assert code == al.EXIT_NOT_SENT
+    assert "empty" in err
+    assert env.fake.requests == []
+
+
+def test_send_with_a_slash_command_agy_does_not_offer_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.fake.unary["GetSlashCommands"] = lambda body: {"commands": COMMANDS[1:]}
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_NOT_SENT
+    assert "/boost" in err
+    assert env.sends() == []
+
+
+def test_send_without_rpc_and_without_a_pane_sends_nothing(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid() + 1])
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_NOT_SENT
+    assert "standalone" in err
+    assert env.fake.requests == []
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_same_body_is_refused_while_it_is_still_queued(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_NOT_SENT
+    assert "still queued" in err
+    assert len(env.sends()) == 1
+
+
+def test_same_body_can_be_sent_again_after_it_was_processed(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+    first = env.sends()[0]["clientMessageId"]
+    env.queued.clear()
+    env.steps.append(user_step("Lead (advisor). ruling: check the lock order", first))
+    env.tmux.panes["lead:0"]["screen"] = screen_of(
+        "> Lead (advisor). ruling: check the lock order"
+    )
+    env.send_mode = "deliver"
+
+    code, out, _ = run(capsys, *send_args(env))
+
+    assert code == 0
+    assert out.strip() == "accepted step=5"
+    assert al.load_binding(env.ledger).pending == []
+
+
+def test_send_record_has_a_hash_and_no_text_or_token(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+
+    run(capsys, *send_args(env, "a finding with private detail"))
+
+    raw = (env.state / "sends.jsonl").read_text(encoding="utf-8")
+    record = json.loads(raw)
+    text = "Lead (advisor). ruling: a finding with private detail"
+    assert record["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert (record["conversation"], record["kind"], record["slash"]) == (
+        CONV,
+        "ruling",
+        "boost",
+    )
+    assert (record["result"], record["step"]) == ("processed", 4)
+    assert "private detail" not in raw
+    assert TOKEN not in raw
+    assert stat.S_IMODE((env.state / "sends.jsonl").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ((403, {"code": "permission_denied"}), al.EXIT_NOT_SENT),
+        ((404, {"code": "not_found"}), al.EXIT_NOT_SENT),
+        ((400, {"code": "invalid_argument"}), al.EXIT_NOT_SENT),
+        ((401, {"code": "unauthenticated"}), al.EXIT_NOT_SENT),
+        ((404, {"code": "unimplemented"}), al.EXIT_NOT_SENT),
+        ((500, {"code": "internal", "message": "after enqueue"}), al.EXIT_UNCERTAIN),
+        ((500, {"code": "unknown"}), al.EXIT_UNCERTAIN),
+        ((503, {"code": "unavailable"}), al.EXIT_UNCERTAIN),
+        ((504, {"code": "deadline_exceeded"}), al.EXIT_UNCERTAIN),
+        ((412, {"code": "failed_precondition"}), al.EXIT_UNCERTAIN),
+        ((500, {"code": "something_new"}), al.EXIT_UNCERTAIN),
+        ((502, b"<html>bad gateway</html>"), al.EXIT_UNCERTAIN),
+        ((200, b"not json"), al.EXIT_UNCERTAIN),
+    ],
+)
+def test_send_failure_is_not_sent_only_for_codes_that_prove_it(
+    env: Env, capsys: pytest.CaptureFixture[str], response: tuple, expected: int
+) -> None:
+    env.bind()
+    env.send_result = response
+
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == expected
+    assert len(env.sends()) == 1
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_send_timeout_is_uncertain(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    monkeypatch.setattr(al, "SEND_TIMEOUT_SECONDS", 0.2)
+
+    def slow(body: dict) -> object:
+        time.sleep(0.6)
+        return {}
+
+    env.fake.unary["SendUserCascadeMessage"] = slow
+
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_UNCERTAIN
+    assert len(env.sends()) == 1
+
+
+def test_failure_of_a_read_before_sending_is_not_sent(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.fake.unary["GetSlashCommands"] = lambda body: (500, {"code": "internal"})
+
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_NOT_SENT
+    assert env.sends() == []
+
+
+@pytest.mark.parametrize("mode", ["deliver", "queue", "drop"])
+def test_send_never_prints_the_token(
+    env: Env, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    env.bind()
+    env.send_mode = mode
+    env.send_result = (
+        (500, {"code": "internal", "message": TOKEN}) if mode == "drop" else None
+    )
+
+    _, out, err = run(capsys, *send_args(env))
+
+    assert TOKEN not in out + err
+
+
+def test_status_counts_queued_lead_messages(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+
+    _, queued, _ = run(capsys, "status", "--ledger", str(env.ledger))
+    env.queued.clear()
+    env.steps.append(user_step("x", env.sends()[0]["clientMessageId"]))
+    _, done, _ = run(capsys, "status", "--ledger", str(env.ledger))
+
+    assert "queued lead messages: 1" in queued
+    assert "queued lead messages: 0" in done

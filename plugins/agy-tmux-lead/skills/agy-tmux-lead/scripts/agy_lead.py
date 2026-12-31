@@ -21,6 +21,8 @@ Standard library only, so it runs under any python3 (3.9+).
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import contextlib
 import errno
 import hashlib
@@ -36,9 +38,13 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+import time
+import uuid
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger("agy_lead")
 
@@ -84,6 +90,37 @@ MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 LSOF_TIMEOUT_S = 5.0
 LEAD_MESSAGE_ID_PREFIX = "agy-lead-"
+SENDER_LABEL = "Lead (advisor)."
+KIND_LABELS = {"ruling": "ruling", "advice": "advice, not a ruling"}
+SLASH_COMMANDS = ("boost", "swarm", "teamwork")
+DELIVERY = {
+    "idle": "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE",
+    "next": "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION",
+}
+# The only failures after which the server certainly did not take the message.
+UNDELIVERED_CODES = frozenset(
+    {
+        "unauthenticated",
+        "permission_denied",
+        "not_found",
+        "invalid_argument",
+        "unimplemented",
+    }
+)
+MAX_MESSAGE_CHARS = 32 * 1024
+SEND_TIMEOUT_SECONDS = 15.0
+CONFIRM_SECONDS = 6.0
+CONFIRM_POLL_SECONDS = 0.5
+SNAPSHOT_TIMEOUT_SECONDS = 3.0
+UNCONFIRMED_HOLD_SECONDS = 600.0
+TMUX_TIMEOUT_S = 10.0
+# Steps read to compare a conversation with a pane, and how many of the newest
+# text-bearing ones may identify it by agent text.
+MATCH_WINDOW_STEPS = 200
+FRAGMENT_STEPS = 8
+MIN_FRAGMENT_CHARS = 16
+MAX_FRAGMENT_CHARS = 80
+USER_MARK = "> "
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -96,6 +133,9 @@ TOKEN_RE = re.compile(r"[\x21-\x7e]{1,512}\Z")
 BUILD_FIELD_RE = re.compile(r"[\w.+-]{1,64}\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 LEAD_TEXT_RE = re.compile(r"(?:/[\w-]+\s+)?Lead \(advisor\)\.\s")
+SLASH_PREFIX_RE = re.compile(r"/[\w-]+\s+")
+PANE_RE = re.compile(r"[\w.:%@$+][\w.:%@$+-]{0,127}\Z")
+SOCKET_RE = re.compile(r"[\w.+][\w.+-]{0,63}\Z")
 
 
 class LeadError(Exception):
@@ -123,6 +163,18 @@ class RpcError(LeadError):
         super().__init__(f"{method} failed: {code or detail}")
         self.code = code
         self.sent = sent
+
+    @property
+    def undelivered(self) -> bool:
+        """Whether the failure proves that the server did not act on the request."""
+        return not self.sent or self.code in UNDELIVERED_CODES
+
+
+class NotSent(LeadError):
+    """Nothing reached agy over RPC, so another way of sending is still safe."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"not sent: {reason}", EXIT_NOT_SENT)
 
 
 class StreamSilent(LeadError):
@@ -174,6 +226,12 @@ def as_list(value: object) -> list[object]:
 def as_str(value: object) -> str:
     """Return `value` when it is a string, else an empty one."""
     return value if isinstance(value, str) else ""
+
+
+def utc_now() -> str:
+    """The current time in UTC, to the second, as ISO 8601."""
+    # datetime.UTC needs Python 3.11.
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")  # noqa: UP017
 
 
 def agy_home() -> Path:
@@ -514,7 +572,7 @@ class Client:
         method: str,
         body: dict[str, object],
         read_timeout: float = 30.0,
-    ) -> Iterator[dict[str, object]]:
+    ) -> Generator[dict[str, object], None, None]:
         """Open a server stream and yield its messages until it ends.
 
         Raises:
@@ -531,7 +589,7 @@ class Client:
         service: str,
         method: str,
         body: dict[str, object],
-    ) -> Iterator[dict[str, object]]:
+    ) -> Generator[dict[str, object], None, None]:
         payload = json.dumps(body).encode()
         try:
             try:
@@ -571,6 +629,17 @@ class Client:
 
 
 @dataclass
+class PendingSend:
+    """A message the server accepted that is not yet a step of the conversation."""
+
+    id: str
+    sha256: str
+    sent_at: float
+    steps_before: int
+    state: str
+
+
+@dataclass
 class Binding:
     """The conversation a ledger's agy run was bound to."""
 
@@ -579,6 +648,8 @@ class Binding:
     pane: str
     workspace: str
     bound_at: str
+    tmux_socket: str = ""
+    pending: list[PendingSend] = field(default_factory=list)
 
 
 def _binding_path(ledger: str) -> Path:
@@ -590,6 +661,29 @@ def save_binding(binding: Binding) -> None:
     """Write the binding state file of the binding's ledger."""
     binding.ledger = str(Path(binding.ledger).resolve())
     write_private(_binding_path(binding.ledger), json.dumps(asdict(binding), indent=1))
+
+
+def _pending_from(value: object) -> list[PendingSend]:
+    entries: list[PendingSend] = []
+    for item in as_list(value):
+        data = as_dict(item)
+        sent_at, before = data.get("sent_at"), data.get("steps_before")
+        message_id = as_str(data.get("id"))
+        if (
+            message_id.startswith(LEAD_MESSAGE_ID_PREFIX)
+            and isinstance(sent_at, (int, float))
+            and isinstance(before, int)
+        ):
+            entries.append(
+                PendingSend(
+                    message_id,
+                    as_str(data.get("sha256")),
+                    float(sent_at),
+                    max(0, before),
+                    "queued" if data.get("state") == "queued" else "unknown",
+                )
+            )
+    return entries
 
 
 def load_binding(ledger: Path) -> Binding:
@@ -613,21 +707,29 @@ def load_binding(ledger: Path) -> Binding:
         pane=as_str(data.get("pane")),
         workspace=as_str(data.get("workspace")),
         bound_at=as_str(data.get("bound_at")),
+        tmux_socket=as_str(data.get("tmux_socket")),
+        pending=_pending_from(data.get("pending")),
     )
-    if binding.ledger != resolved or not UUID_RE.match(binding.conversation):
+    valid = (
+        binding.ledger == resolved
+        and UUID_RE.match(binding.conversation)
+        and PANE_RE.match(binding.pane)
+        and (not binding.tmux_socket or SOCKET_RE.match(binding.tmux_socket))
+    )
+    if not valid:
         raise LeadError(
             "this ledger's binding is not valid; run bind again", EXIT_BINDING
         )
     return binding
 
 
-def conversation_summary(client: Client, conversation: str) -> dict[str, object] | None:
-    """The server's summary of one conversation, or None when it does not list it."""
+def list_summaries(client: Client) -> dict[str, dict[str, object]]:
+    """The server's summary of every top-level conversation, by conversation id."""
     listing = client.call(
         LANGUAGE_SERVER, "GetAllCascadeTrajectories", {"excludeSubtrajectories": True}
     )
     summaries = as_dict(listing.get("trajectorySummaries"))
-    return as_dict(summaries[conversation]) if conversation in summaries else None
+    return {name: as_dict(value) for name, value in summaries.items()}
 
 
 @dataclass
@@ -638,7 +740,18 @@ class Session:
     reason: str
     daemon: Daemon | None = None
     client: Client | None = None
-    summary: dict[str, object] = field(default_factory=dict)
+    summaries: dict[str, dict[str, object]] = field(default_factory=dict)
+
+    @property
+    def summary(self) -> dict[str, object]:
+        """The bound conversation's own summary."""
+        return self.summaries.get(self.binding.conversation, {})
+
+    @property
+    def step_count(self) -> int:
+        """Number of steps the server reports for the bound conversation."""
+        count = self.summary.get("stepCount")
+        return count if isinstance(count, int) and _valid_int(count, 0, 2**31) else 0
 
 
 def open_session(binding: Binding) -> Session:
@@ -652,13 +765,13 @@ def open_session(binding: Binding) -> Session:
         return Session(binding, transport.reason, transport.daemon)
     client = Client(transport.daemon)
     try:
-        summary = conversation_summary(client, binding.conversation)
+        summaries = list_summaries(client)
     except RpcError as error:
         return Session(binding, str(error), transport.daemon)
-    if summary is None:
+    if binding.conversation not in summaries:
         reason = "the shared server does not list this conversation"
         return Session(binding, reason, transport.daemon)
-    return Session(binding, "", transport.daemon, client, summary)
+    return Session(binding, "", transport.daemon, client, summaries)
 
 
 def run_state(summary: dict[str, object]) -> str:
@@ -751,6 +864,471 @@ def read_steps(session: Session, offset: int) -> list[dict[str, object]]:
     return [as_dict(step) for step in as_list(reply.get("steps"))]
 
 
+def recent_steps(session: Session) -> list[dict[str, object]]:
+    """The newest steps of the bound conversation, enough to compare with a pane."""
+    return read_steps(session, max(0, session.step_count - MATCH_WINDOW_STEPS))
+
+
+def tmux(socket_name: str, *arguments: str) -> tuple[int, str]:
+    """Run tmux and return (exit status, stdout); 127 when tmux is missing."""
+    tool = shutil.which("tmux")
+    if tool is None:
+        return 127, ""
+    command = [tool, *(["-L", socket_name] if socket_name else []), *arguments]
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=TMUX_TIMEOUT_S, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+    return done.returncode, done.stdout
+
+
+@dataclass(frozen=True)
+class PaneView:
+    """What a tmux pane runs, where, and what its visible screen shows."""
+
+    command: str
+    path: str
+    screen: str
+
+
+def read_pane(pane: str, socket_name: str) -> PaneView | None:
+    """Read a pane's command, directory and visible screen, or None when it is gone."""
+    code, facts = tmux(
+        socket_name,
+        "display-message",
+        "-p",
+        "-t",
+        pane,
+        "#{pane_current_command}\t#{pane_current_path}",
+    )
+    if code != 0:
+        return None
+    command, _, path = facts.rstrip("\n").partition("\t")
+    code, screen = tmux(socket_name, "capture-pane", "-p", "-J", "-t", pane)
+    return PaneView(command, path, screen) if code == 0 else None
+
+
+def squash(text: str) -> str:
+    """Letters and digits of `text`, lower-cased.
+
+    The TUI wraps, indents and decorates what it shows, so text is compared with
+    everything else removed.
+    """
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def visible_user_messages(screen: str) -> list[str]:
+    """First rows of the user messages a screen shows, oldest first.
+
+    agy marks a user message and its input box the same way; the input box is the
+    last marked row, so that one is left out. A leading slash command is dropped,
+    because the conversation records it apart from the text.
+    """
+    marked = [
+        line[len(USER_MARK) :]
+        for line in screen.splitlines()
+        if line.startswith(USER_MARK)
+    ]
+    return [SLASH_PREFIX_RE.sub("", text, count=1) for text in marked[:-1]]
+
+
+def _step_text(step: dict[str, object]) -> str:
+    if "userInput" in step:
+        return as_str(as_dict(step["userInput"]).get("userResponse"))
+    if "plannerResponse" in step:
+        return as_str(as_dict(step["plannerResponse"]).get("response"))
+    if "runCommand" in step:
+        return as_str(as_dict(step["runCommand"]).get("commandLine"))
+    return ""
+
+
+def _recent_fragments(steps: list[dict[str, object]]) -> Iterator[str]:
+    counted = 0
+    for step in reversed(steps):
+        text = _step_text(step)
+        if not text:
+            continue
+        counted += 1
+        if counted > FRAGMENT_STEPS:
+            return
+        for line in text.splitlines():
+            piece = squash(line)[:MAX_FRAGMENT_CHARS]
+            if len(piece) >= MIN_FRAGMENT_CHARS:
+                yield piece
+
+
+def match_screen(screen: str, steps: list[dict[str, object]]) -> str:
+    """Compare a pane's screen with a conversation's newest steps.
+
+    The pane has no scrollback, so the last user message is often gone. The newest
+    user message that is still visible decides when there is one: it must be a
+    message of this conversation. Otherwise recent agent text has to be visible.
+
+    Returns:
+        "match", "mismatch" (the screen shows a user message this conversation
+        does not have) or "undecidable" (nothing on the screen identifies it).
+    """
+    shown = [squash(text) for text in visible_user_messages(screen)]
+    shown = [text for text in shown if len(text) >= MIN_FRAGMENT_CHARS]
+    if shown:
+        newest = shown[-1]
+        for step in steps:
+            if "userInput" not in step:
+                continue
+            said = squash(SLASH_PREFIX_RE.sub("", _step_text(step), count=1))
+            if len(said) >= MIN_FRAGMENT_CHARS and (newest in said or said in newest):
+                return "match"
+        return "mismatch"
+    flat = squash(screen)
+    if any(piece in flat for piece in _recent_fragments(steps)):
+        return "match"
+    return "undecidable"
+
+
+def workspace_uris(summary: dict[str, object]) -> list[str]:
+    """The workspace folder URIs of a conversation."""
+    uris = [
+        as_str(as_dict(entry).get("workspaceFolderAbsoluteUri"))
+        for entry in as_list(summary.get("workspaces"))
+    ]
+    return [uri for uri in uris if uri]
+
+
+def _uri_path(uri: str) -> str:
+    parts = urlsplit(uri)
+    return os.path.realpath(unquote(parts.path)) if parts.scheme == "file" else ""
+
+
+def has_twin(session: Session) -> bool:
+    """Whether another conversation could be mistaken for the bound one.
+
+    A fork copies a conversation, so right after it both have the same last user
+    message and the same workspace. Only the summaries are compared; no other
+    conversation's steps are read.
+    """
+    mine = session.summary
+    stamp = as_str(mine.get("lastUserInputTime"))
+    uris = set(workspace_uris(mine))
+    if not stamp:
+        return False
+    return any(
+        name != session.binding.conversation
+        and as_str(other.get("lastUserInputTime")) == stamp
+        and uris & set(workspace_uris(other))
+        for name, other in session.summaries.items()
+    )
+
+
+def verify_binding(
+    session: Session, view: PaneView | None, steps: list[dict[str, object]]
+) -> str:
+    """Why the pane cannot be taken as showing the bound conversation, or ""."""
+    if view is None:
+        return "the pane could not be read"
+    if view.command != "agy":
+        return "the pane is not running agy"
+    workspaces = {_uri_path(uri) for uri in workspace_uris(session.summary)} - {""}
+    # An empty path would resolve to this process's own directory.
+    if not view.path or os.path.realpath(view.path) not in workspaces:
+        return "the pane's directory is not a workspace of the conversation"
+    if has_twin(session):
+        return (
+            "another conversation in this workspace has the same last user message "
+            "(a fork?); bind again once they differ"
+        )
+    verdict = match_screen(view.screen, steps)
+    if verdict == "mismatch":
+        return "the pane shows a user message that is not in the bound conversation"
+    if verdict == "undecidable":
+        return "nothing on the pane identifies the bound conversation"
+    return ""
+
+
+def _message_ids(steps: list[dict[str, object]]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for position, step in enumerate(steps):
+        message_id = as_str(as_dict(step.get("userInput")).get("clientMessageId"))
+        if message_id:
+            found.setdefault(message_id, position)
+    return found
+
+
+def queued_message_ids(session: Session, wanted: set[str]) -> set[str] | None:
+    """Which of `wanted` the server still holds as pending user messages.
+
+    A message sent while a turn runs is not a step until agy takes it up. Until
+    then it shows only in the state stream's first message, whose payload carries
+    the message id.
+
+    Returns:
+        The ids found, or None when the stream could not be read.
+    """
+    if session.client is None:
+        return None
+    stream = session.client.stream(
+        LANGUAGE_SERVER,
+        "StreamAgentStateUpdates",
+        {
+            "conversationId": session.binding.conversation,
+            "subscriberId": LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex[:12],
+        },
+        read_timeout=SNAPSHOT_TIMEOUT_SECONDS,
+    )
+    try:
+        first = next(stream, None)
+    except (StreamSilent, RpcError):
+        return None
+    finally:
+        stream.close()
+    update = as_dict(as_dict(first).get("update"))
+    pending = as_dict(update.get("pendingAgentMessagesUpdate"))
+    found: set[str] = set()
+    for entry in as_list(pending.get("pendingAgentMessages")):
+        message = as_dict(entry)
+        if message.get("sender") != "user":
+            continue
+        encoded = as_str(message.get("stepPayload"))
+        try:
+            payload = base64.b64decode(encoded + "=" * (-len(encoded) % 4))
+        except (binascii.Error, ValueError):
+            continue
+        found.update(name for name in wanted if name.encode() in payload)
+    return found
+
+
+def reconcile_pending(session: Session) -> list[PendingSend]:
+    """Forget pending sends that became steps or that the server dropped.
+
+    Returns:
+        The entries that became steps since the last call.
+    """
+    binding = session.binding
+    if not binding.pending:
+        return []
+    offset = min(entry.steps_before for entry in binding.pending)
+    processed = _message_ids(read_steps(session, offset))
+    waiting = [entry for entry in binding.pending if entry.id not in processed]
+    queued = queued_message_ids(session, {entry.id for entry in waiting})
+    keep: list[PendingSend] = []
+    for entry in waiting:
+        if queued is None:
+            keep.append(entry)
+        elif entry.id in queued:
+            entry.state = "queued"
+            keep.append(entry)
+        elif (
+            entry.state == "unknown"
+            and time.time() - entry.sent_at < UNCONFIRMED_HOLD_SECONDS
+        ):
+            keep.append(entry)
+    done = [entry for entry in binding.pending if entry.id in processed]
+    if len(keep) != len(binding.pending):
+        binding.pending = keep
+        save_binding(binding)
+    return done
+
+
+def compose(kind: str, body: str) -> str:
+    """The text agy receives: sender label, kind of message, then the body.
+
+    Raises:
+        LeadError: The body is empty or too long; nothing is sent.
+    """
+    text = body.strip()
+    if not text:
+        raise LeadError("not sent: the message body is empty")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise LeadError("not sent: the message body is too long")
+    return f"{SENDER_LABEL} {KIND_LABELS[kind]}: {text}"
+
+
+def read_body(source: str) -> str:
+    """Read the message body from a file, or from stdin for "-"."""
+    if source == "-":
+        return sys.stdin.read()
+    try:
+        return Path(source).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise LeadError("not sent: the message file cannot be read") from None
+
+
+def slash_command_info(session: Session, name: str) -> dict[str, object]:
+    """agy's own definition of a slash command for the bound conversation.
+
+    A slash command typed as text is not expanded on this path, so the definition
+    is sent as a structured item. Workspace skills are listed only when the
+    workspaces are passed.
+
+    Raises:
+        LeadError: agy does not offer the command; nothing is sent.
+    """
+    if session.client is None:
+        raise NotSent(session.reason)
+    reply = session.client.call(
+        LANGUAGE_SERVER,
+        "GetSlashCommands",
+        {
+            "cascadeId": session.binding.conversation,
+            "workspaceUris": workspace_uris(session.summary),
+        },
+    )
+    for command in as_list(reply.get("commands")):
+        info = as_dict(as_dict(command).get("info"))
+        if info.get("name") == name:
+            return info
+    raise LeadError(f"not sent: agy does not offer /{name} in this conversation")
+
+
+def record_send(session: Session, args: argparse.Namespace, entry: PendingSend) -> None:
+    """Append one line about a send: facts and a hash, never the text."""
+    line = json.dumps(
+        {
+            "time": utc_now(),
+            "conversation": session.binding.conversation,
+            "kind": args.kind,
+            "slash": args.slash,
+            "when": args.when,
+            "sha256": entry.sha256,
+            "id": entry.id,
+            "result": entry.state,
+            "step": entry.steps_before if entry.state == "processed" else None,
+        }
+    )
+    path = state_home() / "sends.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        stream.write(line + "\n")
+
+
+def confirm_send(session: Session, entry: PendingSend) -> None:
+    """Find out what became of a sent message and set `entry.state`.
+
+    "processed" sets `steps_before` to the step index of the message, "queued"
+    means the server holds it for after the running turn, and "unknown" means it
+    showed up as neither within CONFIRM_SECONDS.
+    """
+    deadline = time.monotonic() + CONFIRM_SECONDS
+    while True:
+        with contextlib.suppress(RpcError):
+            position = _message_ids(read_steps(session, entry.steps_before)).get(
+                entry.id
+            )
+            if position is not None:
+                entry.state = "processed"
+                entry.steps_before += position
+                return
+            if queued_message_ids(session, {entry.id}):
+                entry.state = "queued"
+                return
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(CONFIRM_POLL_SECONDS)
+
+
+def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
+    """Send `text` to the bound conversation and report what became of it.
+
+    Raises:
+        NotSent: RPC is unusable or the server certainly did not take the message.
+        LeadError: The binding no longer matches the pane (EXIT_BINDING), the same
+            text is still pending, or delivery could not be confirmed
+            (EXIT_UNCERTAIN). None of these may be followed by another send.
+    """
+    binding = session.binding
+    if session.client is None:
+        raise NotSent(f"RPC is not usable ({session.reason})")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    try:
+        view = read_pane(binding.pane, binding.tmux_socket)
+        reason = verify_binding(session, view, recent_steps(session))
+        if reason:
+            raise LeadError(f"not sent: {reason}", EXIT_BINDING)
+        reconcile_pending(session)
+        if any(entry.sha256 == digest for entry in binding.pending):
+            raise LeadError("not sent: the same message is still queued or unconfirmed")
+        info = slash_command_info(session, args.slash)
+    except RpcError as error:
+        raise NotSent(str(error)) from None
+    entry = PendingSend(
+        LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex,
+        digest,
+        time.time(),
+        session.step_count,
+        "unknown",
+    )
+    body: dict[str, object] = {
+        "cascadeId": binding.conversation,
+        "items": [{"item": {"slashCommand": {"info": info}}}, {"text": f" {text}"}],
+        "deliveryStrategy": DELIVERY[args.when],
+        "clientMessageId": entry.id,
+    }
+    failure = ""
+    try:
+        session.client.call(
+            LANGUAGE_SERVER, "SendUserCascadeMessage", body, SEND_TIMEOUT_SECONDS
+        )
+    except RpcError as error:
+        if error.undelivered:
+            raise NotSent(str(error)) from None
+        failure = str(error)
+    else:
+        confirm_send(session, entry)
+    record_send(session, args, entry)
+    if entry.state == "processed":
+        emit(f"accepted step={entry.steps_before}")
+        return EXIT_OK
+    binding.pending.append(entry)
+    save_binding(binding)
+    if entry.state == "queued":
+        emit("accepted queued")
+        return EXIT_OK
+    detail = failure or "accepted by the server, but neither processed nor queued"
+    raise LeadError(
+        f"delivery unknown ({detail}); do not resend, read tail and the pane",
+        EXIT_UNCERTAIN,
+    )
+
+
+def cmd_bind(args: argparse.Namespace) -> int:
+    """Bind a ledger to a conversation after checking that the pane shows it."""
+    if not PANE_RE.match(args.pane):
+        raise LeadError("that is not a tmux pane target", EXIT_BINDING)
+    if args.tmux_socket and not SOCKET_RE.match(args.tmux_socket):
+        raise LeadError("that is not a tmux socket name", EXIT_BINDING)
+    ledger = Path(args.ledger)
+    if not ledger.is_file():
+        raise LeadError("the ledger file does not exist", EXIT_BINDING)
+    binding = Binding(
+        ledger=str(ledger.resolve()),
+        conversation=args.conversation,
+        pane=args.pane,
+        workspace="",
+        bound_at=utc_now(),
+        tmux_socket=args.tmux_socket,
+    )
+    session = open_session(binding)
+    if session.client is None:
+        raise LeadError(f"cannot bind: {session.reason}", EXIT_BINDING)
+    view = read_pane(binding.pane, binding.tmux_socket)
+    reason = verify_binding(session, view, recent_steps(session))
+    if reason or view is None:
+        raise LeadError(f"cannot bind: {reason}", EXIT_BINDING)
+    binding.workspace = os.path.realpath(view.path)
+    save_binding(binding)
+    emit(f"bound {binding.conversation[:8]} to pane {binding.pane}")
+    return EXIT_OK
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    """Send one labelled message that opens with a slash command."""
+    text = compose(args.kind, read_body(args.text_file))
+    session = open_session(load_binding(Path(args.ledger)))
+    return send_over_rpc(session, args, text)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     """Print the transport and the bound conversation's state as facts."""
     session = open_session(load_binding(Path(args.ledger)))
@@ -762,11 +1340,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     daemon = session.daemon
     build = f"agy {daemon.version}, build {daemon.binary_id}" if daemon else "agy"
     steps = session.summary.get("stepCount")
+    with contextlib.suppress(RpcError):
+        reconcile_pending(session)
     emit(f"transport: rpc ({build})")
     emit(f"conversation: {binding.conversation[:8]} (pane {binding.pane})")
     emit(f"state: {run_state(session.summary)}")
     emit(f"steps: {steps if _valid_int(steps, 0, 2**31) else 'unknown'}")
     emit(f"waiting: {', '.join(waiting_kinds(session.summary)) or 'none'}")
+    emit(f"queued lead messages: {len(binding.pending)}")
     return EXIT_OK
 
 
@@ -777,9 +1358,9 @@ def cmd_tail(args: argparse.Namespace) -> int:
         raise LeadError(
             f"cannot read the conversation over RPC ({session.reason}); read the pane instead"
         )
-    count = session.summary.get("stepCount")
-    total = count if isinstance(count, int) and _valid_int(count, 0, 2**31) else 0
-    offset = args.since if args.since is not None else max(0, total - args.max)
+    offset = (
+        args.since if args.since is not None else max(0, session.step_count - args.max)
+    )
     for index, step in enumerate(read_steps(session, offset)[: args.max], start=offset):
         emit(describe_step(index, step, args.width))
     return EXIT_OK
@@ -813,6 +1394,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--width", type=_count, default=400, help="characters per step (400)"
     )
     tail.set_defaults(run=cmd_tail)
+
+    bind = commands.add_parser("bind", help="bind a ledger to agy's conversation")
+    bind.add_argument("--ledger", required=True, help="the ledger file of the agy run")
+    bind.add_argument("--conversation", required=True, help="agy's conversation id")
+    bind.add_argument("--pane", required=True, help="tmux target of agy's pane")
+    bind.add_argument("--tmux-socket", default="", help="tmux socket name (tmux -L)")
+    bind.set_defaults(run=cmd_bind)
+
+    send = commands.add_parser("send", help="send one labelled message to agy")
+    send.add_argument("--ledger", required=True, help=ledger_help)
+    send.add_argument("--kind", required=True, choices=sorted(KIND_LABELS))
+    send.add_argument("--slash", required=True, choices=SLASH_COMMANDS)
+    send.add_argument(
+        "--when",
+        choices=sorted(DELIVERY),
+        default="idle",
+        help="idle: after the running turn (default); next: at agy's next step",
+    )
+    send.add_argument("--text-file", required=True, help='message body; "-" is stdin')
+    send.set_defaults(run=cmd_send)
     return parser
 
 
