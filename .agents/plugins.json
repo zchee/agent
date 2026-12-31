@@ -3,7 +3,8 @@
     {
       "path": "plugins",
       "include_only": [
-        "skill-router"
+        "skill-router",
+        "sync-upstream"
       ]
     }
   ]
