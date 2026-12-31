@@ -22,3 +22,4 @@ antigravity-cli/installation_id
 antigravity-cli/last_check.timestamp
 antigravity-cli/mcp_oauth_tokens.json
 antigravity-cli/remote-control-serve-telemetry.json
+skill-router/

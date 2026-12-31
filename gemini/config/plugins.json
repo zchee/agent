@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "~/src/github.com/zchee/agent/plugins",
+      "include_only": [
+        "skill-router"
+      ]
+    }
+  ]
+}
