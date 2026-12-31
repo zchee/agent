@@ -17,6 +17,17 @@
         "routing",
         "context"
       ]
+    },
+    {
+      "name": "sync-upstream",
+      "source": "./plugins/sync-upstream",
+      "description": "Rebases a local fork branch onto its upstream branches without linearizing upstream history.",
+      "category": "development",
+      "tags": [
+        "git",
+        "rebase",
+        "fork"
+      ]
     }
   ]
 }
