@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "skill-router",
+  "version": "0.1.0",
+  "description": "Picks the single installed skill that best matches an engineering request with a decision model (Jev or Gemini Decision) and loads it only at 70% confidence or more, so unrelated skill instructions stay out of context.",
+  "author": {
+    "name": "Koichi Shiraishi"
+  },
+  "homepage": "https://github.com/zchee/agent/tree/main/plugins/skill-router",
+  "repository": "https://github.com/zchee/agent",
+  "license": "Apache-2.0",
+  "keywords": [
+    "skills",
+    "routing",
+    "context",
+    "jev",
+    "gemini"
+  ]
+}

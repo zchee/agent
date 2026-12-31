@@ -104,37 +104,37 @@ group go to the verify request, which picks the final winner.
 
 ## Installation
 
-Copy the skill directory into Claude Code's personal skills directory:
+The skill ships as a Claude Code plugin in the `zchee-agent` marketplace, whose
+manifest is `.claude-plugin/marketplace.json` at the root of the
+[zchee/agent](https://github.com/zchee/agent) repository. In a session:
 
 ```
-~/.claude/skills/skill-router/
-├── LICENSE
-├── README.md
-├── SKILL.md
-├── references/design.md
-└── scripts/
-    ├── skill_router.py
-    └── test_skill_router.py
+/plugin install skill-router --marketplace zchee/agent
 ```
 
-If you have the packaged archive, it unpacks to that layout:
+Or from a shell, with a local checkout of the repository as the marketplace:
 
 ```bash
-unzip skill-router.skill -d ~/.claude/skills/
+claude plugin marketplace add /path/to/agent
+claude plugin install skill-router@zchee-agent
 ```
 
-Then run the one-time setup:
+Then run the one-time setup, from the root of a checkout:
 
 ```bash
-python3 ~/.claude/skills/skill-router/scripts/skill_router.py setup
+python3 plugins/skill-router/skills/skill-router/scripts/skill_router.py setup
 ```
+
+Without a checkout, start a new session and ask the agent to "set up the skill
+router"; it runs the installed copy of the script.
 
 `setup` copies the script to the [state directory](#state-directory) (a stable
 path for the hook and for the commands below), scans the installed skills,
 writes the index, creates the validation cases, and prints whether automatic
 routing is on. It never enables automatic routing.
 
-Start a new Claude Code session to see the skill as `/skill-router`.
+Start a new Claude Code session to see the skill as
+`/skill-router:skill-router`.
 
 ### Completing the index
 
@@ -182,7 +182,7 @@ Inside Claude Code, ask in plain words:
 
 - "jev route this: the test job on my PR is red, find out why and fix it"
 - "which skill should handle this?"
-- `/skill-router <request>`
+- `/skill-router:skill-router <request>`
 
 On `decision: load` the agent loads that one skill, says so in one line
 (`Skill: <name> (Jev confidence 97%)`), and does the task. On
@@ -714,7 +714,7 @@ over changing the questions:
    verification; `rank` is the first request's probability; `which` and `fits`
    come from the second.
 
-[`references/design.md`](references/design.md) explains each number and which
+[`references/design.md`](skills/skill-router/references/design.md) explains each number and which
 changes are safe. Do not fit the thresholds to a handful of validation cases.
 
 ## Privacy and cost
@@ -840,7 +840,7 @@ the real client code (headers, keep-alive, timeouts, error handling) is
 exercised without an API key:
 
 ```bash
-cd ~/.claude/skills/skill-router/scripts
+cd plugins/skill-router/skills/skill-router/scripts
 uv run --with pytest pytest -q test_skill_router.py
 ```
 
@@ -857,15 +857,16 @@ uvx mypy --python-version 3.10 --ignore-missing-imports skill_router.py
 When you change how skills are scanned or how the index is laid out, bump
 `INDEX_VERSION` so cached indexes are rebuilt.
 
-Layout:
+Layout, relative to `plugins/skill-router/`:
 
 | Path | Contents |
 |---|---|
+| `.claude-plugin/plugin.json` | Plugin manifest; the plugin's version is set here. |
 | `README.md` | This file. |
-| `SKILL.md` | Instructions the agent follows: routing, setup, validation, automatic mode. |
-| `references/design.md` | The decision table, the questions, limits, and how to change them safely. |
-| `scripts/skill_router.py` | Index, routing, validation, hook, settings edit. |
-| `scripts/test_skill_router.py` | Offline tests. |
+| `skills/skill-router/SKILL.md` | Instructions the agent follows: routing, setup, validation, automatic mode. |
+| `skills/skill-router/references/design.md` | The decision table, the questions, limits, and how to change them safely. |
+| `skills/skill-router/scripts/skill_router.py` | Index, routing, validation, hook, settings edit. |
+| `skills/skill-router/scripts/test_skill_router.py` | Offline tests. |
 | `LICENSE` | Apache License 2.0. |
 
 ## Acknowledgements
