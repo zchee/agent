@@ -28,6 +28,17 @@
         "rebase",
         "fork"
       ]
+    },
+    {
+      "name": "agy-tmux-lead",
+      "source": "./plugins/agy-tmux-lead",
+      "description": "Leads the Antigravity CLI (agy) running in a tmux pane: hands over work, watches it and verifies its claims.",
+      "category": "productivity",
+      "tags": [
+        "antigravity",
+        "tmux",
+        "delegation"
+      ]
     }
   ]
 }
