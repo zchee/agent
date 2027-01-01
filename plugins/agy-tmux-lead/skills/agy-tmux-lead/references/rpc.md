@@ -28,7 +28,7 @@ method name.
 | `GetCascadeTrajectorySteps` | the bound conversation's steps | `cascadeId`, `stepOffset` |
 | `GetSlashCommands` | agy's own definition of `/boost`, `/swarm`, `/teamwork` | `cascadeId`, `workspaceUris` |
 | `SendUserCascadeMessage` | one lead message | `cascadeId`, `items`, `deliveryStrategy`, `clientMessageId` |
-| `StreamAgentStateUpdates` | the first message only: the server's queue of pending messages | `conversationId`, `subscriberId` |
+| `StreamAgentStateUpdates` | `watch`: the moment run state or the queue changes. `send`, `status`: the first message only, for the server's queue of pending messages | `conversationId`, `subscriberId` |
 
 `selftest` deletes the conversations it created with `agy conversations clean
 --yes <id>`, so no call creates or deletes a conversation.
@@ -69,17 +69,28 @@ guessed from a pane.
 The pane has no scrollback, so the check cannot rely on the last user message
 being visible:
 
-- The newest visible user message decides when there is one. It must be a
-  message of the bound conversation; otherwise the pane shows something else
-  (`mismatch`).
-- A visible row that starts with a slash command and is unknown decides
-  nothing. agy shows commands it handles itself (`/settings`, `/model ...`)
-  like user messages, but they never become steps.
-- With no usable user message on screen, a line of recent agent text (one of
-  the newest eight text steps, at least 16 letters or digits) must be visible.
+- A message is compared by what it says after its slash command and the
+  `Lead (advisor). <kind>:` label. Both are the same for every lead message.
+- The newest visible user message decides when there is one. It must be the
+  conversation's newest user message: the row has to be the beginning of it,
+  and a row shorter than 16 letters or digits has to be all of it. A long row
+  that is something else means the pane shows another conversation
+  (`mismatch`); a short one decides nothing.
+- A visible row that starts with a slash command and is not that message
+  decides nothing. agy shows commands it handles itself (`/settings`,
+  `/model ...`) like user messages, but they never become steps.
+- With no such row on screen, a line of one of agy's three newest replies (at
+  least 24 letters or digits) must be visible. Command lines do not count: two
+  conversations in one repository run the same commands.
+- `bind` is stricter: it wants the newest user message and a line of agy's
+  reply to it, because two conversations can start from the same prompt. Bind
+  after agy has answered, while both are on screen.
 - Nothing recognisable is `undecidable`. `bind` and `send` refuse on mismatch
   and on undecidable alike (exit 5). `watch` reports only a mismatch as
   `binding: lost`.
+- A bind keeps the pane's tmux id and agy's process id. A pane that runs
+  another process, or sits in another directory, is not the bound agy, for
+  RPC and for typing alike.
 - A second conversation in the same workspace with the same
   `lastUserInputTime` means a fork just happened; the helper refuses until
   the two differ. Only summaries are compared; no other conversation's steps
@@ -111,8 +122,12 @@ appears.
   too, so a timeout, `internal`, `unknown`, `unavailable`,
   `deadline_exceeded` or an unreadable answer is exit 4, never a reason to
   type the message.
-- The same text is refused while an earlier send of it is queued or
-  unconfirmed.
+- The send is written to the binding before the request goes out, and the
+  same text is refused while an earlier send of it is queued, unconfirmed, or
+  was typed without showing on the pane.
+- The presence lock is checked a second time right before the send.
+- A body with control characters is refused: typed into a terminal they are
+  key presses.
 
 ## Confirmed builds and `selftest`
 

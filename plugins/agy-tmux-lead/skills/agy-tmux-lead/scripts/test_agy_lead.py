@@ -2623,7 +2623,7 @@ def watching(
         if bound:
             env.bind()
         env.live_pane()
-        options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0")
+        options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0", follow=False)
         result = Watching(al.Watch(options), capsys, hosted)
         if armed:
             result.watch.arm(START)
@@ -2741,7 +2741,7 @@ def test_watch_state_is_private_and_kept_per_ledger(
     watching().ticks(5)
     other = tmp_path / "other-ledger.md"
     other.write_text("a\nb\n", encoding="utf-8")
-    second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0"))
+    second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0", follow=False))
 
     second.arm(START + 50)
 
@@ -2991,7 +2991,6 @@ def test_watch_lines_never_carry_conversation_text(
 def test_watch_once_returns_after_the_first_event(
     env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env.bind()
     env.live_pane()
     monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
     sleeps: list[float] = []
@@ -3896,3 +3895,166 @@ def test_second_selftest_is_refused_while_one_runs(
     assert "another selftest is running" in err
     assert world.env.tmux.calls == []
     assert world.builds() == []
+
+
+# --- the state stream: says that something changed, never what the state is ------------------------
+
+
+def update(status: str, **more: object) -> dict:
+    """One message of the state stream."""
+    return {"update": {"status": f"CASCADE_RUN_STATUS_{status}", **more}}
+
+
+def feed_events(feed: al.StateFeed, seconds: float = 2.0) -> list[tuple[str, str]]:
+    """Everything a feed reports until its stream is over."""
+    events: list[tuple[str, str]] = []
+    deadline = time.monotonic() + seconds
+    while feed.alive and time.monotonic() < deadline:
+        events += feed.wait(0.05)
+    return events
+
+
+def test_feed_reports_each_change_of_state_once(env: Env) -> None:
+    frames = [update("RUNNING")] * 40 + [update("IDLE")] * 40 + [update("RUNNING")] * 5
+    frames.insert(60, update("IDLE", pendingAgentMessagesUpdate={}))
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter(frames)
+
+    events = feed_events(al.StateFeed(client_for(env), CONV))
+
+    assert events == [
+        ("status", "running"),
+        ("status", "idle"),
+        ("pending", ""),
+        ("status", "running"),
+        ("ended", ""),
+    ]
+    assert env.fake.bodies("StreamAgentStateUpdates")[0]["conversationId"] == CONV
+
+
+def test_feed_ends_on_silence_without_reporting_a_state(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "STREAM_SILENCE_SECONDS", 0.2)
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter(
+        [update("RUNNING"), 1.0, update("IDLE")]
+    )
+
+    events = feed_events(al.StateFeed(client_for(env), CONV))
+
+    assert events == [("status", "running"), ("silent", "")]
+
+
+def test_feed_reports_a_stream_error_by_its_code(env: Env) -> None:
+    error = {"error": {"code": "unavailable", "message": f"private {TOKEN}"}}
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter([("end", error)])
+
+    assert feed_events(al.StateFeed(client_for(env), CONV)) == [
+        ("failed", "unavailable")
+    ]
+
+
+def following(env: Env, capsys: pytest.CaptureFixture[str]) -> Watching:
+    """A watch that follows the state stream, armed at START."""
+    env.bind()
+    env.live_pane()
+    options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0")
+    result = Watching(al.Watch(options), capsys, [HOSTED])
+    result.watch.arm(START)
+    capsys.readouterr()
+    result.watch.events = 0
+    return result
+
+
+def stream_requests(env: Env) -> int:
+    """How often the state stream was opened."""
+    return env.fake.methods().count("StreamAgentStateUpdates")
+
+
+def test_watch_reopens_a_silent_stream_and_never_calls_silence_idle(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    monkeypatch.setattr(al, "STREAM_SILENCE_SECONDS", 0.2)
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter(
+        [update("RUNNING"), 5.0]
+    )
+    w = following(env, capsys)
+
+    heard = w.watch.wait(2.0) + w.watch.wait(2.0)
+    w.watch.tick(START + 20, heard)
+    w.watch.wait(0.05)
+
+    assert ("silent", "") in heard
+    assert w.lines() == []
+    assert stream_requests(env) == 2
+
+
+def test_watch_reports_a_failed_stream_once_with_the_code_only(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    error = {"error": {"code": "unavailable", "message": f"private {TOKEN}"}}
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter([("end", error)])
+    w = following(env, capsys)
+
+    first = w.watch.wait(2.0)
+    w.watch.tick(START + 5, first)
+    soon = stream_requests(env)
+    w.watch.tick(START + 10, [("failed", "unavailable")])
+    w.watch.tick(START + 40)
+
+    assert w.lines() == [
+        "stream: failed (unavailable); agy's state is read from the list"
+    ]
+    assert soon == 1
+    assert stream_requests(env) == 2
+
+
+def test_watch_stops_following_when_rpc_is_lost(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    w = following(env, capsys)
+    monkeypatch.setattr(al, "lock_holders", lambda path: [])
+    monkeypatch.setattr(al.time, "sleep", lambda seconds: None)
+
+    w.watch.tick(START + 5)
+
+    assert w.watch.wait(0.01) == []
+    assert stream_requests(env) == 1
+
+
+def test_watch_looks_as_soon_as_the_stream_reports_a_change(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    monkeypatch.setattr(al, "WATCH_MIN_TICK_SECONDS", 0.05)
+
+    def stream(body: dict) -> Iterator[object]:
+        yield update("IDLE")
+        yield 0.3
+        env.ledger.write_text("one\ntwo\n", encoding="utf-8")
+        yield update("RUNNING")
+        yield 5.0
+
+    env.fake.streams["StreamAgentStateUpdates"] = stream
+    started = time.monotonic()
+
+    code, out, _ = run(
+        capsys,
+        "watch",
+        "--ledger",
+        str(env.ledger),
+        "--repo",
+        str(env.ledger.parent),
+        "--pane",
+        "lead:0",
+        "--once",
+    )
+
+    assert code == 0
+    assert out.splitlines()[1:] == ["ledger: two"]
+    assert time.monotonic() - started < al.WATCH_TICK_SECONDS

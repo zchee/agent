@@ -31,6 +31,7 @@ import http.client
 import json
 import logging
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -40,6 +41,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -119,6 +121,11 @@ UNCONFIRMED_HOLD_SECONDS = 600.0
 TMUX_TIMEOUT_S = 10.0
 TYPE_SETTLE_SECONDS = 1.0
 WATCH_TICK_SECONDS = 5.0
+WATCH_MIN_TICK_SECONDS = 1.0
+# An idle conversation's stream is silent for as long as it is idle, so the
+# stream is reopened after this long without a frame instead of being trusted.
+STREAM_SILENCE_SECONDS = 60.0
+STREAM_RETRY_SECONDS = 30.0
 # A run state is reported once it lasted this long, so a turn that flips between
 # running and idle every few seconds produces one line and not a stream of them.
 STATE_HOLD_SECONDS = 8.0
@@ -1670,14 +1677,77 @@ def _digest(view: PaneView | None) -> str:
     return hashlib.sha256(view.screen.encode()).hexdigest() if view else ""
 
 
+class StateFeed:
+    """Follows one conversation's state stream in a background thread.
+
+    The stream says the moment agy's run state or its queue of pending messages
+    changes, many times a second while a turn runs. Only the fact that something
+    changed is passed on, once per change of state; what the state is gets read
+    from the conversation list, which also knows about background work. Silence
+    is normal for an idle conversation and also what a dead stream looks like,
+    so it is never taken for a state: the feed ends and is started again.
+    """
+
+    def __init__(self, client: Client, conversation: str) -> None:
+        self.conversation = conversation
+        self._client = client
+        self._events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._thread = threading.Thread(target=self._follow, daemon=True)
+        self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        """Whether the stream is still being read or events wait to be taken."""
+        return self._thread.is_alive() or not self._events.empty()
+
+    def _follow(self) -> None:
+        status = ""
+        request: dict[str, object] = {
+            "conversationId": self.conversation,
+            "subscriberId": LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex[:12],
+        }
+        try:
+            for message in self._client.stream(
+                LANGUAGE_SERVER,
+                "StreamAgentStateUpdates",
+                request,
+                STREAM_SILENCE_SECONDS,
+            ):
+                update = as_dict(message.get("update"))
+                current = _suffix(update.get("status"), "CASCADE_RUN_STATUS_")
+                if current not in ("unknown", status):
+                    status = current
+                    self._events.put(("status", current))
+                if "pendingAgentMessagesUpdate" in update:
+                    self._events.put(("pending", ""))
+            self._events.put(("ended", ""))
+        except StreamSilent:
+            self._events.put(("silent", ""))
+        except RpcError as error:
+            self._events.put(("failed", error.code or "connection"))
+        except LeadError:
+            self._events.put(("failed", "refused"))
+
+    def wait(self, timeout: float) -> list[tuple[str, str]]:
+        """Wait up to `timeout` for an event, then return all that are there."""
+        events: list[tuple[str, str]] = []
+        try:
+            events.append(self._events.get(timeout=timeout))
+            while True:
+                events.append(self._events.get_nowait())
+        except queue.Empty:
+            return events
+
+
 @dataclass(frozen=True)
 class WatchOptions:
-    """What one watch looks at."""
+    """What one watch looks at, and whether it follows agy's state stream."""
 
     ledger: Path
     repo: Path
     pane: str
     tmux_socket: str = ""
+    follow: bool = True
 
 
 class Watch:
@@ -1709,6 +1779,9 @@ class Watch:
         self._digest = ""
         self._changed = 0.0
         self._next_hosting = self._next_binding = 0.0
+        self._feed: StateFeed | None = None
+        self._stream_failed = False
+        self._next_feed = 0.0
 
     def _say(self, topic: str, now: float, text: str) -> None:
         emit(f"{topic} {_clock(now)}: {text}")
@@ -1778,6 +1851,7 @@ class Watch:
             self._catch_up(earlier, lines, bool(session))
         if not self._hosted:
             self._hosted = as_str(earlier.get("hosted"))
+        self._follow(now, session)
         self._save(now)
 
     def _catch_up(
@@ -1809,8 +1883,45 @@ class Watch:
             emit(f"agy (while unwatched): steps {steps} -> {self._steps}")
             self.events += 1
 
-    def tick(self, now: float) -> None:
-        """Look once at the ledger, the hosting service, agy and the pane."""
+    def wait(self, timeout: float) -> list[tuple[str, str]]:
+        """Wait for the state stream to report a change, at most `timeout`."""
+        if self._feed is not None and self._feed.alive:
+            return self._feed.wait(timeout)
+        time.sleep(timeout)
+        return []
+
+    def _follow(self, now: float, session: Session | None) -> None:
+        """Keep one feed running for the conversation RPC is usable for."""
+        if session is None or session.client is None or not self.options.follow:
+            self._feed = None
+            return
+        conversation = session.binding.conversation
+        stale = self._feed is None or self._feed.conversation != conversation
+        if stale or (not self._feed.alive and now >= self._next_feed):
+            self._feed = StateFeed(session.client, conversation)
+
+    def _heard(self, now: float, happened: list[tuple[str, str]]) -> None:
+        for kind, detail in happened:
+            if kind == "failed":
+                if not self._stream_failed:
+                    self._say(
+                        "stream",
+                        now,
+                        f"failed ({detail}); agy's state is read from the list",
+                    )
+                self._stream_failed = True
+                self._next_feed = now + STREAM_RETRY_SECONDS
+            elif kind in ("status", "pending"):
+                self._stream_failed = False
+
+    def tick(self, now: float, happened: list[tuple[str, str]] | None = None) -> None:
+        """Look once at the ledger, the hosting service, agy and the pane.
+
+        Args:
+            now: The time of this look.
+            happened: What the state stream reported since the last look.
+        """
+        self._heard(now, happened or [])
         self._watch_ledger(now)
         if now >= self._next_hosting:
             self._next_hosting = now + HOSTING_EVERY_SECONDS
@@ -1830,6 +1941,7 @@ class Watch:
         elif session and not self._rpc:
             self._say("transport", now, "rpc again")
         self._rpc = session is not None
+        self._follow(now, session)
         self._watch_pane(now, view)
         self._save(now)
 
@@ -1915,8 +2027,14 @@ def cmd_watch(args: argparse.Namespace) -> int:
     watch.arm(time.time())
     with contextlib.suppress(KeyboardInterrupt):
         while not (args.once and watch.events):
-            time.sleep(WATCH_TICK_SECONDS)
-            watch.tick(time.time())
+            started = time.monotonic()
+            happened = watch.wait(WATCH_TICK_SECONDS)
+            # A running turn changes state many times a second; look at most
+            # once in a while however often the stream speaks.
+            early = WATCH_MIN_TICK_SECONDS - (time.monotonic() - started)
+            if happened and early > 0:
+                time.sleep(early)
+            watch.tick(time.time(), happened)
     return EXIT_OK
 
 

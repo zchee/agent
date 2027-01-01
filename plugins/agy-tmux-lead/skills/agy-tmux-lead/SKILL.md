@@ -113,7 +113,9 @@ $LEAD bind --ledger "$LEDGER" --conversation "$CONVERSATION" --pane "$PANE"
 ```
 
 `bind` refuses unless the pane runs agy in one of the conversation's
-workspaces and shows that conversation. A refusal is not an obstacle to work
+workspaces and shows that conversation's newest user message together with
+agy's reply to it, so bind after agy has answered and before the reply
+scrolls away. A refusal is not an obstacle to work
 around: read the reason. If agy is already running and has not written its
 id, ask for it with one message typed into the pane
 (`$LEAD send ... --pane "$PANE"` on an unbound ledger types it).
@@ -154,6 +156,7 @@ it. After that the watch prints one line per event and nothing in between:
 | `lead message <time>: processed` | agy took a message of yours that was queued behind a turn. |
 | `lead message <time>: still queued although agy is idle` | Your message waits and nothing is running. agy delivers a queue after a failed turn only with the next user message: tell the owner. |
 | `binding <time>: lost (<reason>)` | The pane no longer shows the bound conversation (`/resume`, `/clear`, `/fork`, agy exited). Nothing can be sent until you `bind` again. |
+| `stream <time>: failed (<code>); agy's state is read from the list` | The state stream broke. The watch still reads agy's state every few seconds and reopens the stream; nothing to do. |
 | `transport <time>: rpc lost (<reason>); watching the pane only` | The server path is gone; ledger, hosting and pane events continue. `rpc again` follows when it is back. |
 | `pane <time>: quiet for Ns; input box <state>` | The pane stopped changing. agy finished, waits for you or the owner, waits on CI, or shows a prompt the server does not report. Read the pane. |
 
