@@ -20,6 +20,7 @@ import os
 import re
 import stat
 import struct
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -249,9 +250,9 @@ class FakeTmux:
     """Stands in for the tmux command.
 
     A pane has a command and a directory, and either a fixed `screen` or a model
-    of agy's screen: `history` rows, then the input box holding `draft` (or a dim
-    `placeholder`) with any `below` rows under it, or the rows of a `dialog` in
-    place of the box. Typed keys go
+    of agy's screen: `history` rows, then the input box holding `draft` (wrapped
+    at `wrap` columns as agy does, or a dim `placeholder`) with any `below` rows
+    under it, or the rows of a `dialog` in place of the box. Typed keys go
     to the draft; Enter moves the draft into the history unless `ignore_enter`
     still has a count.
     """
@@ -271,8 +272,11 @@ class FakeTmux:
             rows += pane["dialog"]
         else:
             draft, hint = pane.get("draft", ""), pane.get("placeholder", "")
-            tail = f" {draft}" if draft else f" \x1b[90m{hint}\x1b[39m" if hint else ""
-            rows += [RULE * 2, MARK + tail, RULE * 2, *pane.get("below", [])]
+            wrapped = textwrap.wrap(draft, pane["wrap"]) if pane.get("wrap") else []
+            first, *more = wrapped or [draft]
+            tail = f" {first}" if draft else f" \x1b[90m{hint}\x1b[39m" if hint else ""
+            box = [MARK + tail, *(f"  {row}" for row in more)]
+            rows += [RULE * 2, *box, RULE * 2, *pane.get("below", [])]
         return "\n".join([*rows, "? for shortcuts      \u25cf 1 active"])
 
     def __call__(self, socket_name: str, *arguments: str) -> tuple[int, str]:
@@ -4544,3 +4548,102 @@ def test_command_agy_handled_itself_still_decides_nothing() -> None:
     lines.insert(5, "> /model")
 
     assert al.match_screen("\n".join(lines), STEPS) == "match"
+
+
+# --- a draft that wraps, and a pane that changes while the lock is looked up -----------------
+
+
+def test_draft_that_wraps_over_several_rows_is_still_the_input_box() -> None:
+    wrapped = FakeTmux().render(
+        {"history": [user_row("earlier")], "draft": LINE, "wrap": 20}
+    )
+
+    assert len([row for row in wrapped.splitlines() if row.startswith("  ")]) >= 2
+    assert al.input_box(wrapped) == "text"
+    assert al.box_holds(wrapped, LINE)
+    assert not al.box_holds(wrapped, LINE.replace("lock", "unlock"))
+
+
+def test_options_between_two_rules_are_never_an_empty_box() -> None:
+    dialog = "\n".join(
+        [RULE * 2, "\x1b[94m> 1. Yes\x1b[39m", "  2. No", RULE * 2, "? for shortcuts"]
+    )
+
+    assert al.input_box(dialog) == "text"
+    assert not al.box_holds(dialog, LINE)
+
+
+def test_line_that_wraps_in_the_box_is_typed_entered_and_confirmed(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()["wrap"] = 24
+    no_rpc(monkeypatch)
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert out.splitlines()[-1] == "typed"
+    assert env.tmux.typed() == [LINE]
+    assert env.tmux.enters() == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [("draft", "input line is not empty"), ("gone", "pane changed during the checks")],
+)
+def test_pane_is_looked_at_again_after_the_lock_check(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    expected: str,
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    env.write_daemon(version="9.9.9")
+
+    def slow_lookup(path: Path) -> list[int]:
+        if change == "draft":
+            pane["draft"] = "the owner started to type"
+        else:
+            env.tmux.panes.clear()
+        return [os.getpid()]
+
+    monkeypatch.setattr(al, "lock_holders", slow_lookup)
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_NOT_SENT
+    assert expected in err
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_send_record_with_a_broken_byte_still_guards_typed_text(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    pane["ignore_enter"] = 99
+    no_rpc(monkeypatch)
+    run(capsys, *send_args(env), "--pane", "lead:0")
+    record = env.state / "sends.jsonl"
+    record.write_bytes(b"\xff\xfe not utf-8\n" + record.read_bytes())
+    pane.update({"ignore_enter": 0, "draft": ""})
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_NOT_SENT
+    assert "typed and is not confirmed" in err
+    assert env.tmux.typed() == [LINE]
+
+
+def test_reply_line_of_many_brackets_does_not_stall_the_match() -> None:
+    steps = [user_step("Owner asks for the feature."), agent_step("[" * 80_000)]
+    screen = screen_of("> Owner asks for the feature.")
+    started = time.monotonic()
+
+    verdict = al.match_screen(screen, steps, strict=True)
+
+    assert verdict == "undecidable"
+    assert time.monotonic() - started < 5.0

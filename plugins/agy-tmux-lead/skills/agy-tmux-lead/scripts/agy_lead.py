@@ -156,6 +156,8 @@ MIN_FRAGMENT_CHARS = 16
 MIN_AGENT_FRAGMENT_CHARS = 24
 RECENT_SEND_RECORDS = 200
 MAX_FRAGMENT_CHARS = 80
+MAX_REPLY_LINE_CHARS = 4096
+MAX_BOX_ROWS = 24
 USER_MARK = "> "
 
 EXIT_OK = 0
@@ -1105,28 +1107,33 @@ def _typed_in(row: str) -> bool:
     return False
 
 
-def _box_row(raw_screen: str) -> str | None:
-    """The row of agy's input box with its colours, or None when it has no focus.
+def _box_rows(raw_screen: str) -> list[str] | None:
+    """The rows of agy's input box with their colours, or None when it has no focus.
 
-    The box is a marked row between two rule rows, with at most the status bar
-    below it. A question or the trust prompt takes the box's place, and the
-    settings screen opens underneath a box that no longer has the focus; in both
-    cases Enter would answer something else, so there is no box then.
+    The box is a marked row, then the indented rows of a draft too long for one
+    row, between two rule rows, with at most the status bar below it. A
+    question or the trust prompt takes the box's place, and the settings screen
+    opens underneath a box that no longer has the focus; in both cases Enter
+    would answer something else, so there is no box then.
     """
     rows = [row for row in raw_screen.splitlines() if strip_ansi(row).strip()]
     plain = [strip_ansi(row).rstrip() for row in rows]
-    for index in (len(plain) - 2, len(plain) - 3):
-        if index < 1:
+
+    def ruled(index: int) -> bool:
+        return plain[index].strip().startswith(RULE_PREFIX)
+
+    for bottom in (len(plain) - 1, len(plain) - 2):
+        if bottom < 2 or not ruled(bottom):
             continue
-        marked = plain[index] == USER_MARK.rstrip() or plain[index].startswith(
-            USER_MARK
-        )
-        between = all(
-            plain[near].strip().startswith(RULE_PREFIX)
-            for near in (index - 1, index + 1)
-        )
-        if marked and between:
-            return rows[index]
+        top = bottom - 1
+        while top > 0 and not ruled(top) and bottom - top <= MAX_BOX_ROWS:
+            top -= 1
+        if top == bottom - 1 or not ruled(top):
+            continue
+        first, rest = plain[top + 1], plain[top + 2 : bottom]
+        marked = first == USER_MARK.rstrip() or first.startswith(USER_MARK)
+        if marked and all(row.startswith("  ") for row in rest):
+            return rows[top + 1 : bottom]
     return None
 
 
@@ -1136,10 +1143,10 @@ def input_box(raw_screen: str) -> str:
     Returns:
         "empty" (nothing typed; a placeholder may show), "text" or "absent".
     """
-    row = _box_row(raw_screen)
-    if row is None:
+    rows = _box_rows(raw_screen)
+    if rows is None:
         return "absent"
-    return "text" if _typed_in(row) else "empty"
+    return "text" if len(rows) > 1 or _typed_in(rows[0]) else "empty"
 
 
 def box_holds(raw_screen: str, line: str) -> bool:
@@ -1147,10 +1154,11 @@ def box_holds(raw_screen: str, line: str) -> bool:
 
     Someone else's draft, or a draft with `line` appended to it, is not.
     """
-    row = _box_row(raw_screen)
-    if row is None or not _typed_in(row):
+    rows = _box_rows(raw_screen)
+    if rows is None or not (len(rows) > 1 or _typed_in(rows[0])):
         return False
-    shown, typed = squash(strip_ansi(row)[len(USER_MARK) :]), squash(line)
+    first, *rest = (strip_ansi(row) for row in rows)
+    shown, typed = squash(first[len(USER_MARK) :] + "".join(rest)), squash(line)
     enough = len(shown) >= min(len(typed), MIN_FRAGMENT_CHARS)
     return bool(shown) and enough and shown in typed
 
@@ -1219,7 +1227,9 @@ def _agent_fragments(steps: list[dict[str, object]]) -> Iterator[str]:
         if counted > FRAGMENT_STEPS:
             return
         for line in _step_text(step).splitlines():
-            piece = squash(MARKDOWN_LINK_RE.sub(r"\1", line))[:MAX_FRAGMENT_CHARS]
+            # The pattern backtracks on long runs of brackets; a line is cut first.
+            shown = MARKDOWN_LINK_RE.sub(r"\1", line[:MAX_REPLY_LINE_CHARS])
+            piece = squash(shown)[:MAX_FRAGMENT_CHARS]
             if len(piece) >= MIN_AGENT_FRAGMENT_CHARS:
                 yield piece
 
@@ -2549,6 +2559,12 @@ def _typable(target: KeysTarget, facts: SendFacts, text: str, why: str) -> PaneV
         )
     if bound:
         _open_in(bound, view)
+        # Finding the lock's holder takes seconds; the owner can have started
+        # to type, or a question can have opened, in the meantime.
+        again = read_pane(view.pane_id or target.pane, target.socket_name)
+        if again is None or (again.command, again.pid) != (view.command, view.pid):
+            raise LeadError("not sent: the pane changed during the checks")
+        view = again
     box = input_box(view.raw)
     if box == "absent":
         raise LeadError(
