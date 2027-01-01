@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -125,6 +126,12 @@ HOSTING_EVERY_SECONDS = 30.0
 BINDING_EVERY_SECONDS = 30.0
 HOSTING_TIMEOUT_S = 20.0
 MAX_CATCHUP_LINES = 12
+SELFTEST_MODEL = "gemini-helium-low"
+SELFTEST_WAIT_SECONDS = 120.0
+SELFTEST_POLL_SECONDS = 1.0
+SELFTEST_SETTLE_SECONDS = 2.0
+TRUST_PROMPT = "Do you trust the contents of this project?"
+FIRST_PROMPT = "Reply with the single word READY."
 LEDGER_LINE_CHARS = 320
 KEYS_CONFIRM_SECONDS = 8.0
 KEYS_POLL_SECONDS = 0.5
@@ -1387,6 +1394,50 @@ def confirm_send(session: Session, entry: PendingSend) -> None:
         time.sleep(CONFIRM_POLL_SECONDS)
 
 
+def post_message(
+    session: Session, text: str, slash: str, when: str
+) -> tuple[PendingSend, str]:
+    """Send one message over RPC and find out what became of it.
+
+    Returns:
+        The send, whose state is "processed", "queued" or "unknown", and for a
+        call that failed without proving anything, what failed.
+
+    Raises:
+        NotSent: The server certainly did not take the message.
+        LeadError: agy does not offer the slash command; nothing was sent.
+    """
+    if session.client is None:
+        raise NotSent(f"RPC is not usable ({session.reason})")
+    try:
+        info = slash_command_info(session, slash)
+    except RpcError as error:
+        raise NotSent(str(error)) from None
+    entry = PendingSend(
+        LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex,
+        hashlib.sha256(text.encode()).hexdigest(),
+        time.time(),
+        session.step_count,
+        "unknown",
+    )
+    body: dict[str, object] = {
+        "cascadeId": session.binding.conversation,
+        "items": [{"item": {"slashCommand": {"info": info}}}, {"text": f" {text}"}],
+        "deliveryStrategy": DELIVERY[when],
+        "clientMessageId": entry.id,
+    }
+    try:
+        session.client.call(
+            LANGUAGE_SERVER, "SendUserCascadeMessage", body, SEND_TIMEOUT_SECONDS
+        )
+    except RpcError as error:
+        if error.undelivered:
+            raise NotSent(str(error)) from None
+        return entry, str(error)
+    confirm_send(session, entry)
+    return entry, ""
+
+
 def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
     """Send `text` to the bound conversation and report what became of it.
 
@@ -1408,33 +1459,9 @@ def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
         reconcile_pending(session)
         if any(entry.sha256 == digest for entry in binding.pending):
             raise LeadError("not sent: the same message is still queued or unconfirmed")
-        info = slash_command_info(session, args.slash)
     except RpcError as error:
         raise NotSent(str(error)) from None
-    entry = PendingSend(
-        LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex,
-        digest,
-        time.time(),
-        session.step_count,
-        "unknown",
-    )
-    body: dict[str, object] = {
-        "cascadeId": binding.conversation,
-        "items": [{"item": {"slashCommand": {"info": info}}}, {"text": f" {text}"}],
-        "deliveryStrategy": DELIVERY[args.when],
-        "clientMessageId": entry.id,
-    }
-    failure = ""
-    try:
-        session.client.call(
-            LANGUAGE_SERVER, "SendUserCascadeMessage", body, SEND_TIMEOUT_SECONDS
-        )
-    except RpcError as error:
-        if error.undelivered:
-            raise NotSent(str(error)) from None
-        failure = str(error)
-    else:
-        confirm_send(session, entry)
+    entry, failure = post_message(session, text, args.slash, args.when)
     record_send(binding.conversation, args, entry, "rpc")
     if entry.state == "processed":
         emit(f"accepted step={entry.steps_before}")
@@ -1758,6 +1785,257 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def run_agy(*arguments: str) -> int:
+    """Run the agy command line; its exit status, or 127 when agy is missing."""
+    tool = shutil.which("agy")
+    if tool is None:
+        return 127
+    try:
+        done = subprocess.run(
+            [tool, *arguments], capture_output=True, timeout=60.0, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 1
+    return done.returncode
+
+
+def confirm_build(daemon: Daemon) -> None:
+    """Record the server's build as one RPC may be used with."""
+    path = state_home() / "confirmed-builds.json"
+    try:
+        stored = as_list(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        stored = []
+    entry = {"version": daemon.version, "binaryId": daemon.binary_id}
+    builds = [item for item in stored if isinstance(item, dict) and item != entry]
+    write_private(path, json.dumps([*builds, entry], indent=1))
+
+
+class SelfTest:
+    """Checks a running agy build against what the RPC path relies on.
+
+    RPC is safe only while three things hold that an agy release can change
+    without notice: the server alone holds the lock of a conversation a TUI
+    attached to it shows, a message sent over RPC appears on that TUI, and a
+    conversation of a TUI started with --no-server is neither listed by the
+    server nor locked by it. The test starts one TUI of each kind on its own
+    tmux server, in its own directory, and checks those and the shapes the helper
+    parses. The standalone conversation is only looked at, never called.
+    """
+
+    def __init__(self, daemon: Daemon, model: str) -> None:
+        self.daemon = daemon
+        self.client = Client(daemon)
+        self.model = model
+        self.workspace = state_home() / "selftest-workspace"
+        self.socket_name = f"agy-lead-selftest-{os.getpid()}"
+        self.created: list[str] = []
+
+    def _until(self, probe: Callable[[], object], failure: str) -> object:
+        deadline = time.monotonic() + SELFTEST_WAIT_SECONDS
+        while True:
+            found = probe()
+            if found:
+                return found
+            if time.monotonic() >= deadline:
+                raise LeadError(failure, EXIT_FAILED)
+            time.sleep(SELFTEST_POLL_SECONDS)
+
+    def _start(self, name: str, mode: str) -> None:
+        command = shlex.join(["agy", mode, "--model", self.model, "-i", FIRST_PROMPT])
+        size = ("-x", "160", "-y", "50")
+        code, _ = tmux(
+            self.socket_name,
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            *size,
+            "-c",
+            str(self.workspace),
+            command,
+        )
+        if code != 0:
+            raise LeadError("tmux could not start a session", EXIT_FAILED)
+        deadline = time.monotonic() + SELFTEST_WAIT_SECONDS / 4
+        while time.monotonic() < deadline:
+            view = read_pane(name, self.socket_name)
+            if view and TRUST_PROMPT in view.screen:
+                tmux(self.socket_name, "send-keys", "-t", name, "Enter")
+                return
+            if view and input_box(view.raw) != "absent":
+                return
+            time.sleep(SELFTEST_POLL_SECONDS)
+
+    def _session(self, conversation: str) -> Session:
+        binding = Binding(
+            ledger="",
+            conversation=conversation,
+            pane="attached",
+            workspace=str(self.workspace),
+            bound_at="",
+            tmux_socket=self.socket_name,
+        )
+        return Session(
+            binding, "", self.daemon, self.client, list_summaries(self.client)
+        )
+
+    def _new_listed(self, known: set[str]) -> str:
+        here = os.path.realpath(self.workspace)
+        for name, entry in list_summaries(self.client).items():
+            paths = {_uri_path(uri) for uri in workspace_uris(entry)}
+            if name not in known and UUID_RE.match(name) and here in paths:
+                return name
+        return ""
+
+    def _new_lock(self, known: set[str], holder: int) -> str:
+        for path in (agy_home() / "presence").glob("*.lock"):
+            mine = path.name not in known and UUID_RE.match(path.stem)
+            if mine and lock_holders(path) == [holder]:
+                return path.stem
+        return ""
+
+    def _idle(self, conversation: str) -> None:
+        self._until(
+            lambda: run_state(self._session(conversation).summary) == "idle",
+            "timed out waiting for agy to become idle",
+        )
+
+    def _post(self, conversation: str, body: str) -> PendingSend:
+        text = compose("advice", body)
+        return post_message(self._session(conversation), text, "boost", "idle")[0]
+
+    def _shows(self, word: str) -> bool:
+        view = read_pane("attached", self.socket_name)
+        return view is not None and squash(word) in squash(view.screen)
+
+    def run(self) -> None:
+        """Run every check in order; the first one that fails ends the test.
+
+        Raises:
+            LeadError: What did not hold.
+        """
+        self.workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+        presence = agy_home() / "presence"
+        known = set(list_summaries(self.client))
+        self._start("attached", "--server")
+        conversation = str(
+            self._until(
+                lambda: self._new_listed(known),
+                "timed out waiting for the attached conversation",
+            )
+        )
+        self.created.append(conversation)
+        self._idle(conversation)
+        if lock_holders(presence / f"{conversation}.lock") != [self.daemon.pid]:
+            raise LeadError(
+                "the attached conversation's lock is not held by the server alone",
+                EXIT_FAILED,
+            )
+        emit("ok: the attached conversation's lock is held by the server alone")
+        session = self._session(conversation)
+        view = read_pane("attached", self.socket_name)
+        verdict, why = binding_verdict(session, view, recent_steps(session))
+        if verdict != "ok":
+            raise LeadError(
+                f"the pane does not match the attached conversation ({why})",
+                EXIT_FAILED,
+            )
+        emit("ok: the pane matches the attached conversation")
+        nonce = uuid.uuid4().hex[:12].upper()
+        if self._post(
+            conversation, f"reply with the single word ONE{nonce}."
+        ).state != ("processed"):
+            raise LeadError(
+                "a message sent while agy is idle was not processed", EXIT_FAILED
+            )
+        self._until(
+            lambda: self._shows(f"ONE{nonce}"),
+            "the sent message does not show on the TUI",
+        )
+        emit("ok: a message sent while agy is idle is processed and shows on the TUI")
+        self._idle(conversation)
+        self._post(
+            conversation,
+            "run `sleep 12` in the foreground and wait for it to exit, "
+            "then reply with the single word TWO.",
+        )
+        queued = self._post(conversation, f"reply with the single word THREE{nonce}.")
+        if queued.state != "queued":
+            raise LeadError(
+                f"a message sent during a turn was not queued ({queued.state})",
+                EXIT_FAILED,
+            )
+        self._until(
+            lambda: (
+                queued.id
+                in _message_ids(
+                    read_steps(self._session(conversation), queued.steps_before)
+                )
+            ),
+            "timed out waiting for the queued message to be processed",
+        )
+        emit("ok: a message sent during a turn is queued, then processed")
+        locks = {path.name for path in presence.glob("*.lock")}
+        self._start("standalone", "--no-server")
+        code, pid = tmux(
+            self.socket_name, "display-message", "-p", "-t", "standalone", "#{pane_pid}"
+        )
+        if code != 0 or not pid.strip().isdigit():
+            raise LeadError("tmux could not read the standalone pane", EXIT_FAILED)
+        solo = str(
+            self._until(
+                lambda: self._new_lock(locks, int(pid)),
+                "timed out waiting for the standalone conversation's lock",
+            )
+        )
+        self.created.append(solo)
+        if solo in list_summaries(self.client) or not _lock_reason(self.daemon, solo):
+            raise LeadError(
+                "the shared server lists a conversation a standalone agy created",
+                EXIT_FAILED,
+            )
+        emit("ok: a standalone conversation is not listed and holds its own lock")
+
+    def clean_up(self) -> None:
+        """End both sessions and delete the conversations this test created."""
+        tmux(self.socket_name, "kill-server")
+        if self.created:
+            time.sleep(SELFTEST_SETTLE_SECONDS)
+            run_agy("conversations", "clean", "--yes", *self.created)
+
+
+def cmd_selftest(args: argparse.Namespace) -> int:
+    """Check the running agy build and, when everything holds, allow RPC for it."""
+    if not args.yes:
+        raise LeadError(
+            "selftest starts two throwaway agy sessions, answers the trust prompt of "
+            "its own scratch directory and spends model calls; pass --yes to run it",
+            EXIT_FAILED,
+        )
+    daemon = load_daemon()
+    if not pid_alive(daemon.pid) or daemon.pid not in (
+        listener_pids(daemon.port) or []
+    ):
+        raise LeadError("the shared agy server is not running", EXIT_FAILED)
+    test = SelfTest(daemon, args.model)
+    failure = ""
+    try:
+        test.run()
+    except LeadError as error:
+        failure = str(error)
+    finally:
+        test.clean_up()
+    build = f"agy {daemon.version} (build {daemon.binary_id})"
+    if failure:
+        emit(f"failed: {failure}")
+        emit(f"not confirmed: {build} keeps using send-keys")
+        return EXIT_FAILED
+    confirm_build(daemon)
+    emit(f"confirmed: {build} may use RPC")
+    return EXIT_OK
+
+
 def cmd_bind(args: argparse.Namespace) -> int:
     """Bind a ledger to a conversation after checking that the pane shows it."""
     if not PANE_RE.match(args.pane):
@@ -1999,6 +2277,15 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--tmux-socket", default="", help="tmux socket name (tmux -L)")
     watch.add_argument("--once", action="store_true", help="exit after the first event")
     watch.set_defaults(run=cmd_watch)
+
+    selftest = commands.add_parser(
+        "selftest", help="check the running agy build before RPC is used with it"
+    )
+    selftest.add_argument("--yes", action="store_true", help="agree to the model calls")
+    selftest.add_argument(
+        "--model", default=SELFTEST_MODEL, help=f"model ({SELFTEST_MODEL})"
+    )
+    selftest.set_defaults(run=cmd_selftest)
     return parser
 
 

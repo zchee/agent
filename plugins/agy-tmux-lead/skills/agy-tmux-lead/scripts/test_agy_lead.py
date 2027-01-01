@@ -256,6 +256,9 @@ class FakeTmux:
 
     panes: dict[str, dict] = field(default_factory=dict)
     calls: list[tuple[str, ...]] = field(default_factory=list)
+    hooks: dict[str, Callable[[tuple[str, ...]], tuple[int, str]]] = field(
+        default_factory=dict
+    )
 
     def render(self, pane: dict) -> str:
         """The pane's visible screen, with the colours agy uses."""
@@ -272,11 +275,15 @@ class FakeTmux:
 
     def __call__(self, socket_name: str, *arguments: str) -> tuple[int, str]:
         self.calls.append((socket_name, *arguments))
+        if arguments[0] in self.hooks:
+            return self.hooks[arguments[0]](arguments)
         pane = self.panes.get(arguments[arguments.index("-t") + 1])
         if pane is None:
             return 1, ""
         if arguments[0] == "display-message":
-            return 0, f"{pane['command']}\t{pane['path']}\n"
+            line = arguments[-1].replace("#{pane_current_command}", pane["command"])
+            line = line.replace("#{pane_current_path}", pane["path"])
+            return 0, line.replace("#{pane_pid}", str(pane.get("pid", 0))) + "\n"
         if arguments[0] == "capture-pane":
             return 0, self.render(pane)
         if arguments[0] == "send-keys" and "-l" in arguments:
@@ -322,6 +329,12 @@ class Env:
     queued: list[dict] = field(default_factory=list)
     send_mode: str = "deliver"
     send_result: object = None
+    more_steps: dict[str, list[dict]] = field(default_factory=dict)
+    mirror: dict[str, str] = field(default_factory=dict)
+
+    def steps_of(self, conversation: str) -> list[dict]:
+        """The step list of one conversation; the default one has `steps`."""
+        return self.steps if conversation == CONV else self.more_steps[conversation]
 
     def write_daemon(self, **overrides: object) -> None:
         """Rewrite the daemon file, keeping it private to the user."""
@@ -352,7 +365,9 @@ class Env:
 
     def listing(self, body: dict) -> dict:
         """GetAllCascadeTrajectories: the summaries, with the live step count."""
-        self.summaries[CONV]["stepCount"] = len(self.steps)
+        for name, entry in self.summaries.items():
+            if name == CONV or name in self.more_steps:
+                entry["stepCount"] = len(self.steps_of(name))
         return {"trajectorySummaries": self.summaries}
 
     def on_send(self, body: dict) -> object:
@@ -362,7 +377,10 @@ class Env:
         text = "".join(str(item.get("text", "")) for item in body["items"]).strip()
         message_id = body.get("clientMessageId", "")
         if self.send_mode == "deliver":
-            self.steps.append(user_step(text, message_id))
+            self.steps_of(body["cascadeId"]).append(user_step(text, message_id))
+            pane = self.tmux.panes.get(self.mirror.get(body["cascadeId"], ""))
+            if pane is not None:
+                pane.setdefault("history", []).append(user_row(text))
         elif self.send_mode == "queue":
             payload = b"\x08\x0e" + message_id.encode() + text.encode()
             self.queued.append(
@@ -377,7 +395,7 @@ class Env:
 
     def state_stream(self, body: dict) -> Iterator[object]:
         """StreamAgentStateUpdates: one snapshot, then the stream stays open."""
-        update: dict = {"status": self.summaries[CONV]["status"]}
+        update: dict = {"status": "CASCADE_RUN_STATUS_IDLE"}
         if self.queued:
             update["pendingAgentMessagesUpdate"] = {
                 "pendingAgentMessages": list(self.queued),
@@ -438,7 +456,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     }
     fake.unary["GetAllCascadeTrajectories"] = result.listing
     fake.unary["GetCascadeTrajectorySteps"] = lambda body: {
-        "steps": result.steps[int(body.get("stepOffset", 0)) :]
+        "steps": result.steps_of(body["cascadeId"])[int(body.get("stepOffset", 0)) :]
     }
     fake.unary["GetSlashCommands"] = lambda body: {"commands": COMMANDS}
     fake.unary["SendUserCascadeMessage"] = result.on_send
@@ -2553,7 +2571,7 @@ def test_failed_typing_is_uncertain_and_enter_is_not_pressed(
 
 # --- watch ---------------------------------------------------------------------------------
 
-T0 = 1_800_000_000.0
+START = 1_800_000_000.0
 HOSTED = "main=aaaaaaaa open=[7:bbbbbbbb]"
 CLOCK_RE = re.compile(r" \d\d:\d\d:\d\d(?: [A-Z0-9+-]+)?:")
 
@@ -2572,9 +2590,9 @@ class Watching:
         return [CLOCK_RE.sub(":", line, count=1) for line in out.splitlines()]
 
     def ticks(self, *offsets: float) -> list[str]:
-        """Run a tick at each offset from T0 and return what was printed."""
+        """Run a tick at each offset from START and return what was printed."""
         for offset in offsets:
-            self.watch.tick(T0 + offset)
+            self.watch.tick(START + offset)
         return self.lines()
 
 
@@ -2593,7 +2611,7 @@ def watching(
         options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0")
         result = Watching(al.Watch(options), capsys, hosted)
         if armed:
-            result.watch.arm(T0)
+            result.watch.arm(START)
             capsys.readouterr()
             result.watch.events = 0
         return result
@@ -2606,7 +2624,7 @@ def test_watch_armed_line_reports_the_starting_facts(
 ) -> None:
     w = watching(armed=False)
 
-    w.watch.arm(T0)
+    w.watch.arm(START)
 
     facts = f"ledger lines=1; {HOSTED}; pane: input box empty; no earlier state"
     assert w.lines() == [
@@ -2620,7 +2638,7 @@ def test_watch_of_an_unbound_ledger_watches_the_pane_only(
 ) -> None:
     w = watching(bound=False, armed=False)
 
-    w.watch.arm(T0)
+    w.watch.arm(START)
     env.ledger.write_text("one\ntwo\n", encoding="utf-8")
 
     assert w.lines()[0].startswith(
@@ -2668,7 +2686,7 @@ def test_watch_restart_reports_what_changed_while_unwatched(
     again = watching(bound=False, armed=False)
     again.hosted[0] = "main=cccccccc open=[]"
 
-    again.watch.arm(T0 + 125)
+    again.watch.arm(START + 125)
 
     lines = again.lines()
     assert lines[0].endswith("unwatched for 120s")
@@ -2690,7 +2708,7 @@ def test_watch_catch_up_shows_only_the_last_lines(
     )
     again = watching(bound=False, armed=False)
 
-    again.watch.arm(T0 + 60)
+    again.watch.arm(START + 60)
 
     lines = again.lines()[1:]
     assert lines[0] == (
@@ -2710,7 +2728,7 @@ def test_watch_state_is_private_and_kept_per_ledger(
     other.write_text("a\nb\n", encoding="utf-8")
     second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0"))
 
-    second.arm(T0 + 50)
+    second.arm(START + 50)
 
     files = sorted((env.state / "watch").iterdir())
     assert len(files) == 2
@@ -3066,3 +3084,328 @@ def test_hosting_state_is_empty_when_main_cannot_be_read(
     monkeypatch.setenv("PATH", str(folder))
 
     assert al.hosting_state(tmp_path) == ""
+
+
+# --- selftest: confirming a new agy build -----------------------------------------------------
+
+NEW = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+SOLO = "12121212-3434-4565-8787-909090909090"
+ATTACHED_PID, SOLO_PID = 40001, 40002
+
+
+@dataclass
+class World:
+    """A fake agy installation that reacts to what selftest does.
+
+    Starting the `attached` session makes the shared server list a new
+    conversation and hold its lock; starting `standalone` creates a lock held by
+    that pane's process. `flaws` switches on one deviation at a time.
+    """
+
+    env: Env
+    flaws: set[str] = field(default_factory=set)
+    holders: dict[str, list[int]] = field(default_factory=dict)
+    agy_calls: list[tuple[str, ...]] = field(default_factory=list)
+    sent: int = 0
+    polls_until_release: int = 2
+
+    def workspace(self) -> Path:
+        """The directory selftest runs its sessions in."""
+        return self.env.state / "selftest-workspace"
+
+    def new_session(self, arguments: tuple[str, ...]) -> tuple[int, str]:
+        """tmux new-session: start one of the two throwaway TUIs."""
+        name = arguments[arguments.index("-s") + 1]
+        first = [user_row("Reply with the single word READY."), "  READY"]
+        pane: dict = {"command": "agy", "path": str(self.workspace()), "history": first}
+        if "tmux-fails" in self.flaws:
+            return 1, ""
+        if name == "attached":
+            pane["pid"] = ATTACHED_PID
+            if "trust" in self.flaws:
+                pane["dialog"] = ["Do you trust the contents of this project?", "> Yes"]
+            if "not-agy" in self.flaws:
+                pane["command"] = "zsh"
+            self.env.more_steps[NEW] = [
+                user_step("Reply with the single word READY."),
+                agent_step("READY"),
+            ]
+            self.env.summaries[NEW] = summary(
+                workspaces=[
+                    {"workspaceFolderAbsoluteUri": f"file://{self.workspace()}"}
+                ],
+                lastUserInputTime="2027-01-01T00:00:00.000000Z",
+            )
+            self.env.mirror[NEW] = "attached"
+            self.lock(
+                NEW,
+                [os.getpid() + 7] if "attached-lock" in self.flaws else [os.getpid()],
+            )
+        else:
+            pane["pid"] = SOLO_PID
+            self.lock(SOLO, [os.getpid()] if "solo-lock" in self.flaws else [SOLO_PID])
+            if "solo-listed" in self.flaws:
+                self.env.summaries[SOLO] = summary(lastUserInputTime="x")
+        self.env.tmux.panes[name] = pane
+        return 0, ""
+
+    def lock(self, conversation: str, holders: list[int]) -> None:
+        """Create a presence lock and say which processes hold it."""
+        path = self.env.home / "presence" / f"{conversation}.lock"
+        path.touch()
+        self.holders[str(path)] = holders
+
+    def kill_server(self, arguments: tuple[str, ...]) -> tuple[int, str]:
+        """tmux kill-server: both panes are gone."""
+        for name in ("attached", "standalone"):
+            self.env.tmux.panes.pop(name, None)
+        return 0, ""
+
+    def send_keys(self, arguments: tuple[str, ...]) -> tuple[int, str]:
+        """Enter on the trust prompt closes it."""
+        self.env.tmux.panes[arguments[arguments.index("-t") + 1]].pop("dialog", None)
+        return 0, ""
+
+    def on_send(self, body: dict) -> object:
+        """The first two messages are processed at once; the third is queued."""
+        self.sent += 1
+        unwanted = {1: "first-drop", 3: "never-queued"}.get(self.sent) in self.flaws
+        if self.sent == 1 and unwanted:
+            return {}
+        self.env.send_mode = "queue" if self.sent == 3 and not unwanted else "deliver"
+        if "no-echo" in self.flaws:
+            self.env.mirror.pop(NEW, None)
+        return self.env.on_send(body)
+
+    def steps(self, body: dict) -> object:
+        """Reading steps a few times lets the queued message through."""
+        if self.env.queued and "stuck" not in self.flaws:
+            self.polls_until_release -= 1
+            if self.polls_until_release <= 0:
+                payload = base64.b64decode(self.env.queued.pop()["stepPayload"] + "==")
+                message_id = payload[2:].split(b"Lead")[0].decode()
+                self.env.more_steps[NEW].append(user_step("queued one", message_id))
+        offset = int(body.get("stepOffset", 0))
+        return {"steps": self.env.steps_of(body["cascadeId"])[offset:]}
+
+    def builds(self) -> list[dict]:
+        """The builds recorded as confirmed in the state directory."""
+        path = self.env.state / "confirmed-builds.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def rpc_targets(self) -> set[str]:
+        """Every conversation a per-conversation call named."""
+        keys = ("cascadeId", "conversationId")
+        return {r.body[k] for r in self.env.fake.requests for k in keys if k in r.body}
+
+
+@pytest.fixture
+def world(env: Env, monkeypatch: pytest.MonkeyPatch) -> World:
+    """An unconfirmed agy build and a fake installation for selftest to probe."""
+    result = World(env)
+    env.write_daemon(version="1.6.8", binaryId="bbbbbbbbbbbbbbbb")
+    env.tmux.hooks["new-session"] = result.new_session
+    env.tmux.hooks["kill-server"] = result.kill_server
+    env.tmux.hooks["send-keys"] = result.send_keys
+    env.fake.unary["SendUserCascadeMessage"] = result.on_send
+    env.fake.unary["GetCascadeTrajectorySteps"] = result.steps
+    monkeypatch.setattr(
+        al, "lock_holders", lambda path: result.holders.get(str(path), [os.getpid()])
+    )
+    monkeypatch.setattr(
+        al, "run_agy", lambda *arguments: result.agy_calls.append(arguments) or 0
+    )
+    monkeypatch.setattr(al, "SELFTEST_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(al, "SELFTEST_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(al, "SELFTEST_SETTLE_SECONDS", 0.0)
+    return result
+
+
+def test_selftest_confirms_a_build_when_every_check_passes(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = run(capsys, "selftest", "--yes")
+
+    assert code == 0
+    assert (
+        out.splitlines()[-1]
+        == "confirmed: agy 1.6.8 (build bbbbbbbbbbbbbbbb) may use RPC"
+    )
+    assert world.builds() == [{"version": "1.6.8", "binaryId": "bbbbbbbbbbbbbbbb"}]
+    assert al.check_transport(CONV).reason == ""
+
+
+def test_selftest_reports_each_check_it_passed(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out, _ = run(capsys, "selftest", "--yes")
+
+    assert [line for line in out.splitlines() if line.startswith("ok: ")] == [
+        "ok: the attached conversation's lock is held by the server alone",
+        "ok: the pane matches the attached conversation",
+        "ok: a message sent while agy is idle is processed and shows on the TUI",
+        "ok: a message sent during a turn is queued, then processed",
+        "ok: a standalone conversation is not listed and holds its own lock",
+    ]
+
+
+def test_selftest_without_yes_starts_nothing(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, err = run(capsys, "selftest")
+
+    assert code != 0
+    assert "--yes" in err
+    assert world.env.tmux.calls == []
+    assert world.env.fake.requests == []
+    assert world.builds() == []
+
+
+@pytest.mark.parametrize(
+    ("flaw", "expected"),
+    [
+        ("tmux-fails", "tmux could not start"),
+        ("not-agy", "does not match"),
+        ("attached-lock", "lock is not held by the server alone"),
+        ("first-drop", "was not processed"),
+        ("no-echo", "does not show on the TUI"),
+        ("never-queued", "was not queued"),
+        ("stuck", "timed out waiting for the queued message"),
+        ("solo-lock", "timed out waiting for the standalone conversation's lock"),
+        ("solo-listed", "lists a conversation a standalone agy created"),
+    ],
+)
+def test_selftest_does_not_confirm_when_a_check_fails(
+    world: World, capsys: pytest.CaptureFixture[str], flaw: str, expected: str
+) -> None:
+    world.flaws.add(flaw)
+
+    code, out, _ = run(capsys, "selftest", "--yes")
+
+    assert code == al.EXIT_FAILED
+    assert expected in out
+    assert out.splitlines()[-1].startswith("not confirmed: agy 1.6.8")
+    assert world.builds() == []
+
+
+@pytest.mark.parametrize(
+    "flaw", ["", "attached-lock", "no-echo", "stuck", "solo-listed"]
+)
+def test_selftest_always_removes_what_it_started(
+    world: World, capsys: pytest.CaptureFixture[str], flaw: str
+) -> None:
+    world.flaws.add(flaw)
+
+    run(capsys, "selftest", "--yes")
+
+    sockets = {call[0] for call in world.env.tmux.calls}
+    assert world.env.tmux.verbs()[-1] == "kill-server"
+    assert len(sockets) == 1
+    assert next(iter(sockets)).startswith("agy-lead-selftest-")
+    assert world.env.tmux.panes.keys() == {"lead:0"}
+    cleaned = {name for call in world.agy_calls for name in call[3:]}
+    assert all(
+        call[:3] == ("conversations", "clean", "--yes") for call in world.agy_calls
+    )
+    assert NEW in cleaned
+    assert CONV not in cleaned
+    assert OTHER not in cleaned
+
+
+def test_selftest_cleans_the_standalone_conversation_too(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "selftest", "--yes")
+
+    assert {name for call in world.agy_calls for name in call[3:]} == {NEW, SOLO}
+
+
+def test_selftest_sends_only_to_the_conversation_it_created(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "selftest", "--yes")
+
+    assert world.rpc_targets() == {NEW}
+    assert len(world.env.sends()) == 3
+
+
+def test_selftest_answers_the_trust_prompt_of_its_own_directory(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.flaws.add("trust")
+
+    code, _, _ = run(capsys, "selftest", "--yes")
+
+    enters = [
+        c for c in world.env.tmux.calls if c[1] == "send-keys" and c[-1] == "Enter"
+    ]
+    assert code == 0
+    assert [call[3] for call in enters] == ["attached"]
+
+
+def test_selftest_runs_in_its_own_directory_and_names_the_model(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(capsys, "selftest", "--yes", "--model", "some-model")
+
+    starts = [call for call in world.env.tmux.calls if call[1] == "new-session"]
+    assert [call[call.index("-c") + 1] for call in starts] == [
+        str(world.workspace())
+    ] * 2
+    assert [call[-1].split()[:4] for call in starts] == [
+        ["agy", "--server", "--model", "some-model"],
+        ["agy", "--no-server", "--model", "some-model"],
+    ]
+
+
+def test_selftest_needs_a_running_shared_server(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "listener_pids", lambda port: [])
+
+    code, _, err = run(capsys, "selftest", "--yes")
+
+    assert code != 0
+    assert "shared agy server" in err
+    assert world.env.tmux.calls == []
+
+
+def test_selftest_keeps_builds_confirmed_earlier(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.env.state.mkdir(parents=True, exist_ok=True)
+    earlier = [{"version": "1.6.6", "binaryId": "cccccccccccccccc"}]
+    (world.env.state / "confirmed-builds.json").write_text(json.dumps(earlier))
+
+    run(capsys, "selftest", "--yes")
+    run(capsys, "selftest", "--yes")
+
+    assert world.builds() == [
+        *earlier,
+        {"version": "1.6.8", "binaryId": "bbbbbbbbbbbbbbbb"},
+    ]
+
+
+def test_selftest_never_prints_the_token(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.flaws.add("first-drop")
+
+    _, out, err = run(capsys, "selftest", "--yes")
+
+    assert TOKEN not in out + err
+
+
+def test_unconfirmed_build_sends_through_the_pane(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.write_daemon(version="1.6.8")
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert "is not confirmed for RPC" in out.splitlines()[0]
+    assert env.tmux.typed() == [LINE]
+    assert env.fake.requests == []
