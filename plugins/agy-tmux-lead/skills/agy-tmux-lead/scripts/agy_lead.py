@@ -55,7 +55,6 @@ logger = logging.getLogger("agy_lead")
 
 LOOPBACK = "127.0.0.1"
 LANGUAGE_SERVER = "exa.language_server_pb.LanguageServerService"
-CONVERSATIONS = "product.v1.ConversationService"
 TOKEN_HEADER = "x-antigravity-csrf-token"
 ALLOWED: frozenset[tuple[str, str]] = frozenset(
     {
@@ -97,6 +96,7 @@ MAX_FRAME_BYTES = 64 * 1024 * 1024
 LSOF_TIMEOUT_S = 20.0
 LEAD_MESSAGE_ID_PREFIX = "agy-lead-"
 SENDER_LABEL = "Lead (advisor)."
+NO_LOCK_HOLDER = "no process holds the conversation's lock"
 KIND_LABELS = {"ruling": "ruling", "advice": "advice, not a ruling"}
 SLASH_COMMANDS = ("boost", "swarm", "teamwork")
 DELIVERY = {
@@ -120,6 +120,7 @@ CONFIRM_POLL_SECONDS = 0.5
 SNAPSHOT_TIMEOUT_SECONDS = 3.0
 UNCONFIRMED_HOLD_SECONDS = 600.0
 TMUX_TIMEOUT_S = 10.0
+MAX_PROCESS_DEPTH = 16
 TYPE_SETTLE_SECONDS = 1.0
 WATCH_TICK_SECONDS = 5.0
 WATCH_MIN_TICK_SECONDS = 1.0
@@ -169,6 +170,8 @@ BUILD_FIELD_RE = re.compile(r"[\w.+-]{1,64}\Z")
 IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 LEAD_TEXT_RE = re.compile(r"(?:/[\w-]+\s+)?Lead \(advisor\)\.\s")
 SLASH_PREFIX_RE = re.compile(r"/[\w-]+\s+")
+COMMAND_ROW_RE = re.compile(r"/[\w-]+(?:\s|\Z)")
+MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 SGR_RE = re.compile(r"(\x1b\[[0-9;]*m)")
 RULE_PREFIX = "\u2500" * 10
@@ -387,6 +390,36 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def parent_pid(pid: int) -> int:
+    """The parent of a process, or 0 when it cannot be read."""
+    tool = shutil.which("ps")
+    if tool is None:
+        return 0
+    try:
+        done = subprocess.run(
+            [tool, "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=TMUX_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    text = done.stdout.strip()
+    return int(text) if text.isdigit() else 0
+
+
+def runs_under(pid: int, ancestor: int) -> bool:
+    """Whether `pid` is `ancestor` or one of its descendants."""
+    for _ in range(MAX_PROCESS_DEPTH):
+        if pid == ancestor:
+            return True
+        if pid <= 1:
+            return False
+        pid = parent_pid(pid)
+    return False
+
+
 def _lsof_pids(arguments: list[str]) -> list[int] | None:
     """Run lsof with `-F p` style output and return the pids it names.
 
@@ -461,7 +494,7 @@ def _lock_reason(daemon: Daemon, conversation: str) -> str:
     if holders is None:
         return "the holder of the conversation's lock could not be read (lsof)"
     if not holders:
-        return "no process holds the conversation's lock"
+        return NO_LOCK_HOLDER
     if len(holders) > 1:
         return "more than one process holds the conversation's lock"
     if holders != [daemon.pid]:
@@ -739,23 +772,27 @@ def binding_lock(ledger: str) -> Generator[None, None, None]:
 
 def update_pending(
     binding: Binding, change: Callable[[list[PendingSend]], list[PendingSend]]
-) -> None:
+) -> bool:
     """Apply `change` to the stored pending sends, under the lock.
 
     Only the pending list is changed. When the ledger was bound to another
     conversation or pane in the meantime, nothing is written: the sends of the
     old binding mean nothing for the new one, and writing would undo the bind.
+
+    Returns:
+        Whether the stored binding was still this one and was written.
     """
     with binding_lock(binding.ledger):
         try:
             stored = load_binding(Path(binding.ledger))
         except LeadError:
-            return
+            return False
         if (stored.conversation, stored.pane) != (binding.conversation, binding.pane):
-            return
+            return False
         stored.pending = change(stored.pending)
         save_binding(stored)
         binding.pending = stored.pending
+        return True
 
 
 def _pending_from(value: object) -> list[PendingSend]:
@@ -1068,16 +1105,13 @@ def _typed_in(row: str) -> bool:
     return False
 
 
-def input_box(raw_screen: str) -> str:
-    """The state of agy's input box on a captured screen.
+def _box_row(raw_screen: str) -> str | None:
+    """The row of agy's input box with its colours, or None when it has no focus.
 
     The box is a marked row between two rule rows, with at most the status bar
     below it. A question or the trust prompt takes the box's place, and the
     settings screen opens underneath a box that no longer has the focus; in both
-    cases Enter would answer something else, so the box counts as absent.
-
-    Returns:
-        "empty" (nothing typed; a placeholder may show), "text" or "absent".
+    cases Enter would answer something else, so there is no box then.
     """
     rows = [row for row in raw_screen.splitlines() if strip_ansi(row).strip()]
     plain = [strip_ansi(row).rstrip() for row in rows]
@@ -1092,8 +1126,33 @@ def input_box(raw_screen: str) -> str:
             for near in (index - 1, index + 1)
         )
         if marked and between:
-            return "text" if _typed_in(rows[index]) else "empty"
-    return "absent"
+            return rows[index]
+    return None
+
+
+def input_box(raw_screen: str) -> str:
+    """The state of agy's input box on a captured screen.
+
+    Returns:
+        "empty" (nothing typed; a placeholder may show), "text" or "absent".
+    """
+    row = _box_row(raw_screen)
+    if row is None:
+        return "absent"
+    return "text" if _typed_in(row) else "empty"
+
+
+def box_holds(raw_screen: str, line: str) -> bool:
+    """Whether the text in agy's input box is `line`, or the part of it that shows.
+
+    Someone else's draft, or a draft with `line` appended to it, is not.
+    """
+    row = _box_row(raw_screen)
+    if row is None or not _typed_in(row):
+        return False
+    shown, typed = squash(strip_ansi(row)[len(USER_MARK) :]), squash(line)
+    enough = len(shown) >= min(len(typed), MIN_FRAGMENT_CHARS)
+    return bool(shown) and enough and shown in typed
 
 
 def squash(text: str) -> str:
@@ -1113,8 +1172,9 @@ def visible_user_messages(screen: str) -> list[tuple[str, bool]]:
     empty box is the mark alone.
 
     Returns:
-        (text, slashed) pairs. `slashed` rows began with a slash command:
-        commands that agy handles itself are shown but never become steps.
+        (text, slashed) pairs. `slashed` rows began with a slash command and do
+        not carry the lead's label: commands that agy handles itself are shown
+        but never become steps. A path such as /tmp/x is not a command.
     """
     bare = USER_MARK.rstrip()
     marked = [
@@ -1122,7 +1182,10 @@ def visible_user_messages(screen: str) -> list[tuple[str, bool]]:
         for line in screen.splitlines()
         if line.startswith(USER_MARK) or line.rstrip() == bare
     ]
-    return [(text, text.startswith("/")) for text in marked[:-1]]
+    return [
+        (text, bool(COMMAND_ROW_RE.match(text)) and not LEAD_TEXT_RE.match(text))
+        for text in marked[:-1]
+    ]
 
 
 def _step_text(step: dict[str, object]) -> str:
@@ -1145,7 +1208,8 @@ def _agent_fragments(steps: list[dict[str, object]]) -> Iterator[str]:
     """Lines of the newest agent replies, long enough to identify them.
 
     Command lines are left out: two conversations in one repository run the
-    same commands.
+    same commands. A link is compared by its text, because the TUI does not
+    show where it points.
     """
     counted = 0
     for step in reversed(steps):
@@ -1155,7 +1219,7 @@ def _agent_fragments(steps: list[dict[str, object]]) -> Iterator[str]:
         if counted > FRAGMENT_STEPS:
             return
         for line in _step_text(step).splitlines():
-            piece = squash(line)[:MAX_FRAGMENT_CHARS]
+            piece = squash(MARKDOWN_LINK_RE.sub(r"\1", line))[:MAX_FRAGMENT_CHARS]
             if len(piece) >= MIN_AGENT_FRAGMENT_CHARS:
                 yield piece
 
@@ -1373,7 +1437,9 @@ def reconcile_pending(session: Session) -> list[PendingSend]:
         return keep
 
     done = [entry for entry in binding.pending if entry.id in processed]
-    if settle(list(binding.pending)) != binding.pending:
+    before = [(entry.id, entry.state) for entry in binding.pending]
+    after = [(entry.id, entry.state) for entry in settle(list(binding.pending))]
+    if after != before:
         update_pending(binding, settle)
     return done
 
@@ -1444,8 +1510,12 @@ class SendFacts:
     when: str
 
 
-def record_send(facts: SendFacts, entry: PendingSend, transport: str) -> None:
-    """Append one line about a send: facts and a hash, never the text."""
+def record_send(facts: SendFacts, entry: PendingSend, transport: str) -> bool:
+    """Append one line about a send: facts and a hash, never the text.
+
+    Returns:
+        Whether the line was written.
+    """
     line = json.dumps(
         {
             "time": utc_now(),
@@ -1470,15 +1540,19 @@ def record_send(facts: SendFacts, entry: PendingSend, transport: str) -> None:
             stream.write(line + "\n")
     except OSError:
         logger.warning("the send record could not be written")
+        return False
+    return True
 
 
 def typed_unconfirmed(ledger: str, digest: str) -> bool:
     """Whether this text was typed for this ledger and not yet seen on the pane."""
     try:
-        lines = (state_home() / "sends.jsonl").read_text(encoding="utf-8").splitlines()
+        text = (state_home() / "sends.jsonl").read_text(
+            encoding="utf-8", errors="replace"
+        )
     except OSError:
         return False
-    for line in reversed(lines[-RECENT_SEND_RECORDS:]):
+    for line in reversed(text.splitlines()[-RECENT_SEND_RECORDS:]):
         with contextlib.suppress(ValueError):
             record = as_dict(json.loads(line))
             at = record.get("at")
@@ -1590,15 +1664,21 @@ def send_over_rpc(session: Session, facts: SendFacts, text: str) -> int:
         if reason:
             raise LeadError(f"not sent: {reason}", EXIT_BINDING)
         reconcile_pending(session)
-        if any(old.sha256 == entry.sha256 for old in binding.pending):
-            raise LeadError("not sent: the same message is still queued or unconfirmed")
     except RpcError as error:
         raise NotSent(str(error)) from None
 
     def without(stored: list[PendingSend]) -> list[PendingSend]:
         return [old for old in stored if old.id != entry.id]
 
-    update_pending(binding, lambda stored: [*stored, entry])
+    def add(stored: list[PendingSend]) -> list[PendingSend]:
+        if any(old.sha256 == entry.sha256 for old in stored):
+            raise LeadError("not sent: the same message is still queued or unconfirmed")
+        return [*stored, entry]
+
+    if not update_pending(binding, add):
+        raise LeadError(
+            "not sent: the ledger was bound again while sending", EXIT_BINDING
+        )
     try:
         failure = post_message(session, entry, text, facts)
     except LeadError:
@@ -1612,11 +1692,20 @@ def send_over_rpc(session: Session, facts: SendFacts, text: str) -> int:
             EXIT_UNCERTAIN,
         ) from None
     record_send(facts, entry, "rpc")
+    try:
+        if entry.state == "processed":
+            update_pending(binding, without)
+        else:
+            update_pending(binding, lambda stored: [*without(stored), entry])
+    except OSError:
+        raise LeadError(
+            "sent, but the result could not be stored; do not resend, "
+            "read tail and the pane",
+            EXIT_UNCERTAIN,
+        ) from None
     if entry.state == "processed":
-        update_pending(binding, without)
         emit(f"accepted step={entry.steps_before}")
         return EXIT_OK
-    update_pending(binding, lambda stored: [*without(stored), entry])
     if entry.state == "queued":
         emit("accepted queued")
         return EXIT_OK
@@ -1700,6 +1789,7 @@ class StateFeed:
         self.conversation = conversation
         self._client = client
         self._events: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._follow, daemon=True)
         self._thread.start()
 
@@ -1708,26 +1798,31 @@ class StateFeed:
         """Whether the stream is still being read or events wait to be taken."""
         return self._thread.is_alive() or not self._events.empty()
 
+    def stop(self) -> None:
+        """End the thread at the stream's next message, or when it falls silent."""
+        self._stopped.set()
+
     def _follow(self) -> None:
         status = ""
         request: dict[str, object] = {
             "conversationId": self.conversation,
             "subscriberId": LEAD_MESSAGE_ID_PREFIX + uuid.uuid4().hex[:12],
         }
+        stream = self._client.stream(
+            LANGUAGE_SERVER, "StreamAgentStateUpdates", request, STREAM_SILENCE_SECONDS
+        )
         try:
-            for message in self._client.stream(
-                LANGUAGE_SERVER,
-                "StreamAgentStateUpdates",
-                request,
-                STREAM_SILENCE_SECONDS,
-            ):
-                update = as_dict(message.get("update"))
-                current = _suffix(update.get("status"), "CASCADE_RUN_STATUS_")
-                if current not in ("unknown", status):
-                    status = current
-                    self._events.put(("status", current))
-                if "pendingAgentMessagesUpdate" in update:
-                    self._events.put(("pending", ""))
+            with contextlib.closing(stream):
+                for message in stream:
+                    if self._stopped.is_set():
+                        return
+                    update = as_dict(message.get("update"))
+                    current = _suffix(update.get("status"), "CASCADE_RUN_STATUS_")
+                    if current not in ("unknown", status):
+                        status = current
+                        self._events.put(("status", current))
+                    if "pendingAgentMessagesUpdate" in update:
+                        self._events.put(("pending", ""))
             self._events.put(("ended", ""))
         except StreamSilent:
             self._events.put(("silent", ""))
@@ -1735,6 +1830,10 @@ class StateFeed:
             self._events.put(("failed", error.code or "connection"))
         except LeadError:
             self._events.put(("failed", "refused"))
+        except Exception:  # noqa: BLE001
+            # A frame the parser cannot take must end the feed, not print a
+            # traceback from a thread.
+            self._events.put(("failed", "unreadable"))
 
     def wait(self, timeout: float) -> list[tuple[str, str]]:
         """Wait up to `timeout` for an event, then return all that are there."""
@@ -1749,13 +1848,12 @@ class StateFeed:
 
 @dataclass(frozen=True)
 class WatchOptions:
-    """What one watch looks at, and whether it follows agy's state stream."""
+    """What one watch looks at."""
 
     ledger: Path
     repo: Path
     pane: str
     tmux_socket: str = ""
-    follow: bool = True
 
 
 class Watch:
@@ -1814,7 +1912,8 @@ class Watch:
             self._transport = None
             return None, str(error)
         conversation, checked = self._transport_for
-        fresh = now - checked < TRANSPORT_EVERY_SECONDS
+        # The clock can be set back; a verdict from the future is not fresh.
+        fresh = 0 <= now - checked < TRANSPORT_EVERY_SECONDS
         if (
             self._transport is None
             or not fresh
@@ -1893,7 +1992,7 @@ class Watch:
                     f"{MAX_CATCHUP_LINES} follow; read the others in the file"
                 )
             for line in lines[-min(missed, MAX_CATCHUP_LINES) :]:
-                emit(f"ledger (while unwatched): {line[:LEDGER_LINE_CHARS]}")
+                emit(f"ledger (while unwatched): {clip(line, LEDGER_LINE_CHARS)}")
                 self.events += 1
         elif isinstance(before, int) and len(lines) < before:
             emit(
@@ -1919,12 +2018,15 @@ class Watch:
 
     def _follow(self, now: float, session: Session | None) -> None:
         """Keep one feed running for the conversation RPC is usable for."""
-        if session is None or session.client is None or not self.options.follow:
-            self._feed = None
+        usable = session is not None and session.client is not None
+        conversation = session.binding.conversation if session and usable else ""
+        feed = self._feed
+        if feed is not None and feed.conversation != conversation:
+            feed.stop()
+            feed = self._feed = None
+        if session is None or session.client is None:
             return
-        conversation = session.binding.conversation
-        stale = self._feed is None or self._feed.conversation != conversation
-        if stale or (not self._feed.alive and now >= self._next_feed):
+        if feed is None or (not feed.alive and now >= self._next_feed):
             self._feed = StateFeed(session.client, conversation)
 
     def _heard(self, now: float, happened: list[tuple[str, str]]) -> None:
@@ -1937,6 +2039,8 @@ class Watch:
                         f"failed ({detail}); agy's state is read from the list",
                     )
                 self._stream_failed = True
+                self._next_feed = now + STREAM_RETRY_SECONDS
+            elif kind == "ended":
                 self._next_feed = now + STREAM_RETRY_SECONDS
             elif kind in ("status", "pending"):
                 self._stream_failed = False
@@ -1979,7 +2083,7 @@ class Watch:
             return
         if len(lines) > self._lines:
             for line in lines[self._lines :]:
-                emit(f"ledger: {line[:LEDGER_LINE_CHARS]}")
+                emit(f"ledger: {clip(line, LEDGER_LINE_CHARS)}")
                 self.events += 1
         elif len(lines) < self._lines:
             self._say(
@@ -2012,7 +2116,8 @@ class Watch:
         self._waiting = waiting
         for _ in reconcile_pending(session):
             self._say("lead message", now, "processed")
-        stuck = bool(session.binding.pending) and lasted and state == "idle"
+        queued = any(entry.state == "queued" for entry in session.binding.pending)
+        stuck = queued and lasted and state == "idle"
         if stuck and not self._queued_told:
             self._say("lead message", now, "still queued although agy is idle")
         self._queued_told = stuck
@@ -2191,9 +2296,11 @@ class SelfTest:
         )
         return entry
 
-    def _shows(self, word: str) -> bool:
+    def _shows(self, *words: str) -> bool:
         view = read_pane("attached", self.socket_name)
-        return view is not None and squash(word) in squash(view.screen)
+        return view is not None and all(
+            squash(word) in squash(view.screen) for word in words
+        )
 
     def run(self) -> None:
         """Run every check in order; the first one that fails ends the test.
@@ -2228,18 +2335,23 @@ class SelfTest:
                 EXIT_FAILED,
             )
         emit("ok: the pane matches the attached conversation")
-        nonce = uuid.uuid4().hex[:12].upper()
-        if self._post(
-            conversation, f"reply with the single word ONE{nonce}."
-        ).state != ("processed"):
+        # The reply is a word the message does not contain, so that the message
+        # on the screen cannot pass for the reply.
+        nonce, rest = uuid.uuid4().hex[:6].upper(), uuid.uuid4().hex[:6].upper()
+        asked = f"{nonce} immediately followed by {rest}"
+        first = self._post(conversation, f"reply with one word: {asked}.")
+        if first.state != "processed":
             raise LeadError(
                 "a message sent while agy is idle was not processed", EXIT_FAILED
             )
         self._until(
-            lambda: self._shows(f"ONE{nonce}"),
-            "the sent message does not show on the TUI",
+            lambda: self._shows(asked, nonce + rest),
+            "the sent message and agy's reply to it do not both show on the TUI",
         )
-        emit("ok: a message sent while agy is idle is processed and shows on the TUI")
+        emit(
+            "ok: a message sent while agy is idle is processed, and it and the "
+            "reply show on the TUI"
+        )
         self._idle(conversation)
         self._post(
             conversation,
@@ -2363,6 +2475,10 @@ def cmd_bind(args: argparse.Namespace) -> int:
     binding.pane_id = view.pane_id if PANE_ID_RE.match(view.pane_id) else ""
     binding.pane_pid = view.pid
     with binding_lock(binding.ledger):
+        with contextlib.suppress(LeadError):
+            earlier = load_binding(ledger)
+            if earlier.conversation == binding.conversation:
+                binding.pending = earlier.pending
         save_binding(binding)
     emit(f"bound {binding.conversation[:8]} to pane {binding.pane}")
     return EXIT_OK
@@ -2375,6 +2491,37 @@ class KeysTarget:
     pane: str
     socket_name: str
     binding: Binding | None = None
+
+
+def _open_in(bound: Binding, view: PaneView) -> None:
+    """Refuse typing unless the bound conversation is open where the pane is.
+
+    agy releases a conversation's lock the moment its TUI leaves it (/clear,
+    /fork, /resume), while the pane's process and directory stay the same. So
+    the lock has to be held, and by the shared server or the pane's own agy.
+
+    Raises:
+        LeadError: The lock is not held that way, or its holder cannot be read.
+    """
+    holders = lock_holders(agy_home() / "presence" / f"{bound.conversation}.lock")
+    if holders is None:
+        raise LeadError(
+            "not sent: the holder of the bound conversation's lock could not be "
+            "read (lsof)"
+        )
+    if not holders:
+        raise LeadError(
+            "not sent: no agy has the bound conversation open; bind again",
+            EXIT_BINDING,
+        )
+    server = 0
+    with contextlib.suppress(LeadError):
+        server = load_daemon().pid
+    if not all(pid == server or runs_under(pid, view.pid) for pid in holders):
+        raise LeadError(
+            "not sent: the bound conversation is open in another agy than the pane's",
+            EXIT_BINDING,
+        )
 
 
 def _typable(target: KeysTarget, facts: SendFacts, text: str, why: str) -> PaneView:
@@ -2400,6 +2547,8 @@ def _typable(target: KeysTarget, facts: SendFacts, text: str, why: str) -> PaneV
         raise LeadError(
             "not sent: the pane is not the agy this ledger was bound to", EXIT_BINDING
         )
+    if bound:
+        _open_in(bound, view)
     box = input_box(view.raw)
     if box == "absent":
         raise LeadError(
@@ -2416,11 +2565,12 @@ def send_over_keys(
     """Type the message into agy's pane when that cannot do harm.
 
     Nothing is typed unless the pane runs agy (for a bound ledger, the agy that
-    was bound) and shows an empty input box, the message is one line, and no
-    interruption was asked for: typed text cannot interrupt a turn, a newline
-    would submit early, and Enter in a dialog answers the dialog. The text is
-    typed once. Enter is pressed only while the text sits in the input box, and
-    a stuck line gets one more Enter only.
+    was bound, with the bound conversation open) and shows an empty input box,
+    the message is one line, and no interruption was asked for: typed text
+    cannot interrupt a turn, a newline would submit early, and Enter in a dialog
+    answers the dialog. The text is typed once. Enter is pressed only while the
+    input box holds that text and nothing else, and a stuck line gets one more
+    Enter only.
 
     Returns:
         The send, with state "typed" or "typed-unconfirmed".
@@ -2430,10 +2580,10 @@ def send_over_keys(
     """
     view = _typable(target, facts, text, why)
     digest = hashlib.sha256(text.encode()).hexdigest()
-    if typed_unconfirmed(facts.ledger, digest):
-        raise LeadError("not sent: the same message was typed and is not confirmed yet")
     entry = PendingSend("", digest, time.time(), 0, "typed-unconfirmed")
-    record_send(facts, entry, "send-keys")
+    # The record is what stops a second typing of the same text.
+    if not record_send(facts, entry, "send-keys"):
+        raise LeadError("not sent: the send could not be recorded")
     emit(f"transport: send-keys ({why})")
     pane, socket_name = view.pane_id or target.pane, target.socket_name
     line = f"/{facts.slash} {text}"
@@ -2444,8 +2594,9 @@ def send_over_keys(
         return entry
     time.sleep(TYPE_SETTLE_SECONDS)
     # A question can open while the text is being typed; Enter would answer it.
+    # The owner can also have typed in the meantime; Enter would submit that.
     settled = read_pane(pane, socket_name)
-    if settled is None or input_box(settled.raw) != "text":
+    if settled is None or not box_holds(settled.raw, line):
         return entry
     tmux(socket_name, "send-keys", "-t", pane, "Enter")
     needle = squash(text)[:MAX_FRAGMENT_CHARS]
@@ -2460,7 +2611,8 @@ def send_over_keys(
             record_send(facts, entry, "send-keys")
             break
         halfway = time.monotonic() - started >= KEYS_CONFIRM_SECONDS / 2
-        if state == "text" and halfway and not pressed_again:
+        stuck = after is not None and box_holds(after.raw, line)
+        if stuck and halfway and not pressed_again:
             tmux(socket_name, "send-keys", "-t", pane, "Enter")
             pressed_again = True
     return entry
@@ -2488,6 +2640,9 @@ def cmd_send(args: argparse.Namespace) -> int:
         why = "this ledger is not bound to a conversation"
     conversation = binding.conversation if binding else ""
     facts = SendFacts(ledger, conversation, args.kind, args.slash, args.when)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    if typed_unconfirmed(ledger, digest):
+        raise LeadError("not sent: the same message was typed and is not confirmed yet")
     if binding is not None:
         if pane is not None and pane != binding.pane:
             raise LeadError(
@@ -2498,10 +2653,16 @@ def cmd_send(args: argparse.Namespace) -> int:
         try:
             return send_over_rpc(open_session(binding), facts, text)
         except NotSent as blocked:
+            # agy lets go of the lock the moment its TUI leaves the conversation.
+            if NO_LOCK_HOLDER in blocked.reason:
+                raise LeadError(
+                    f"not sent: {NO_LOCK_HOLDER}; the pane left the bound "
+                    "conversation, bind again",
+                    EXIT_BINDING,
+                ) from None
             if pane is None:
                 raise
             why = blocked.reason
-        digest = hashlib.sha256(text.encode()).hexdigest()
         if any(entry.sha256 == digest for entry in binding.pending):
             raise LeadError("not sent: the same message is still queued or unconfirmed")
         pane = binding.target
@@ -2535,7 +2696,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     emit(f"state: {run_state(session.summary)}")
     emit(f"steps: {steps if _valid_int(steps, 0, 2**31) else 'unknown'}")
     emit(f"waiting: {', '.join(waiting_kinds(session.summary)) or 'none'}")
-    emit(f"queued lead messages: {len(binding.pending)}")
+    queued = sum(entry.state == "queued" for entry in binding.pending)
+    emit(f"queued lead messages: {queued}")
+    emit(f"unconfirmed lead messages: {len(binding.pending) - queued}")
     return EXIT_OK
 
 

@@ -479,6 +479,10 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid()])
     monkeypatch.setattr(al, "listener_pids", lambda port: [os.getpid()])
+    # A process one above this one stands for a standalone agy started in the pane.
+    monkeypatch.setattr(
+        al, "parent_pid", lambda pid: {os.getpid() + 1: 4242}.get(pid, 0)
+    )
     monkeypatch.setattr(al, "tmux", result.tmux)
     monkeypatch.setattr(al, "CONFIRM_SECONDS", 0.4)
     monkeypatch.setattr(al, "CONFIRM_POLL_SECONDS", 0.05)
@@ -602,7 +606,7 @@ def test_method_outside_the_allowlist_never_reaches_the_network(
         (LS, "HandleCascadeUserInteraction"),
         (LS, "DeleteQueuedUserInputStep"),
         ("exa.other.Service", "GetAllCascadeTrajectories"),
-        (al.CONVERSATIONS, "DeleteConversation"),
+        ("product.v1.ConversationService", "DeleteConversation"),
     ]:
         with pytest.raises(al.LeadError, match="not an allowed call"):
             client.call(service, method, {})
@@ -623,17 +627,37 @@ def test_allowlist_is_exactly_the_documented_calls() -> None:
     }
 
 
-def test_no_command_takes_a_method_name() -> None:
+def test_commands_take_exactly_the_documented_arguments() -> None:
     parser = al.build_parser()
-    options = {
-        option
+    taken = {
+        name: sorted(
+            option
+            for a in sub._actions
+            for option in (a.option_strings or [a.dest])
+            if option not in ("-h", "--help")
+        )
         for action in parser._subparsers._group_actions
-        for sub in action.choices.values()
-        for a in sub._actions
-        for option in a.option_strings
+        for name, sub in action.choices.items()
     }
 
-    assert not {o for o in options if "method" in o or "rpc" in o or "service" in o}
+    # No command names a method, a service or a conversation other than by
+    # binding, so none can be pointed at another call or another conversation.
+    assert taken == {
+        "status": ["--ledger"],
+        "tail": ["--ledger", "--max", "--since", "--width"],
+        "bind": ["--conversation", "--ledger", "--pane", "--tmux-socket"],
+        "send": [
+            "--kind",
+            "--ledger",
+            "--pane",
+            "--slash",
+            "--text-file",
+            "--tmux-socket",
+            "--when",
+        ],
+        "watch": ["--ledger", "--once", "--pane", "--repo", "--tmux-socket"],
+        "selftest": ["--model", "--yes"],
+    }
 
 
 def test_client_always_connects_to_loopback(
@@ -1436,6 +1460,19 @@ def test_wrapped_and_decorated_text_still_matches() -> None:
     assert al.match_screen(screen, steps) == "match"
 
 
+def test_link_in_a_reply_is_compared_by_its_text() -> None:
+    reply = (
+        "The line was appended to [ledger.md](file:///work/repo/ledger.md) just now."
+    )
+    steps = [user_step("Owner asks for the feature."), agent_step(reply)]
+    screen = screen_of(
+        "> Owner asks for the feature.",
+        "  The line was appended to ledger.md just now.",
+    )
+
+    assert al.match_screen(screen, steps, strict=True) == "match"
+
+
 def test_screen_showing_a_user_message_of_another_conversation_is_a_mismatch() -> None:
     screen = screen_of(
         "> Owner asks for the feature.",
@@ -1767,19 +1804,20 @@ def test_send_of_a_queued_message_reports_queued_and_does_not_resend(
     assert pending[0].id == env.sends()[0]["clientMessageId"]
 
 
-def test_queued_entry_of_another_sender_or_message_does_not_count(
-    env: Env, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_queued_entry_of_another_sender_or_message_does_not_count(env: Env) -> None:
     env.bind()
-    env.send_mode = "drop"
-    payload = base64.b64encode(b"agy-lead-someone-else task finished").decode()
-    env.queued.append({"id": "x", "sender": f"{CONV}/task-3", "stepPayload": payload})
-    env.queued.append({"id": "y", "sender": "user", "stepPayload": payload})
+    session = al.open_session(al.load_binding(env.ledger))
+    mine = base64.b64encode(b"\x08\x0eagy-lead-mine the text").decode()
+    other = base64.b64encode(b"\x08\x0eagy-lead-other the text").decode()
+    env.queued.append({"id": "x", "sender": f"{CONV}/task-3", "stepPayload": mine})
+    env.queued.append({"id": "y", "sender": "user", "stepPayload": other})
     env.queued.append({"id": "z", "sender": "user", "stepPayload": "!!not base64!!"})
 
-    code, _, _ = run(capsys, *send_args(env))
+    without_mine = al.queued_message_ids(session, {"agy-lead-mine"})
+    env.queued.append({"id": "w", "sender": "user", "stepPayload": mine})
+    with_mine = al.queued_message_ids(session, {"agy-lead-mine"})
 
-    assert code == al.EXIT_UNCERTAIN
+    assert (without_mine, with_mine) == (set(), {"agy-lead-mine"})
 
 
 def test_send_that_cannot_be_confirmed_is_uncertain_and_not_resent(
@@ -2612,6 +2650,18 @@ class Watching:
         return self.lines()
 
 
+class NoFeed:
+    """Stands in for the state stream in tests that drive the watch tick by tick."""
+
+    alive = False
+
+    def __init__(self, client: object, conversation: str) -> None:
+        self.conversation = conversation
+
+    def stop(self) -> None:
+        """Nothing runs, so nothing is stopped."""
+
+
 @pytest.fixture
 def watching(
     env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -2619,12 +2669,13 @@ def watching(
     """Build a watch on the environment's ledger and pane; `arm` it unless told not to."""
     hosted = [HOSTED]
     monkeypatch.setattr(al, "hosting_state", lambda repo: hosted[0])
+    monkeypatch.setattr(al, "StateFeed", NoFeed)
 
     def build(bound: bool = True, armed: bool = True) -> Watching:
         if bound:
             env.bind()
         env.live_pane()
-        options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0", follow=False)
+        options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0")
         result = Watching(al.Watch(options), capsys, hosted)
         if armed:
             result.watch.arm(START)
@@ -2674,7 +2725,7 @@ def test_watch_prints_each_new_ledger_line_once(
     first = w.ticks(5)
     second = w.ticks(10)
 
-    assert first == ["ledger: two", "ledger: " + "x" * 320]
+    assert first == ["ledger: two", "ledger: " + "x" * 320 + "..."]
     assert second == []
     assert w.watch.events == 2
 
@@ -2742,7 +2793,7 @@ def test_watch_state_is_private_and_kept_per_ledger(
     watching().ticks(5)
     other = tmp_path / "other-ledger.md"
     other.write_text("a\nb\n", encoding="utf-8")
-    second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0", follow=False))
+    second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0"))
 
     second.arm(START + 50)
 
@@ -3198,7 +3249,14 @@ class World:
         self.env.send_mode = "queue" if self.sent == 3 and not unwanted else "deliver"
         if "no-echo" in self.flaws:
             self.env.mirror.pop(NEW, None)
-        return self.env.on_send(body)
+        result = self.env.on_send(body)
+        text = "".join(str(item.get("text", "")) for item in body["items"])
+        asked = re.search(r"(\w+) immediately followed by (\w+)", text)
+        if asked and "no-reply" not in self.flaws:
+            reply = asked.group(1) + asked.group(2)
+            self.env.more_steps[NEW].append(agent_step(reply))
+            self.env.tmux.panes["attached"]["history"].append(f"  {reply}")
+        return result
 
     def steps(self, body: dict) -> object:
         """Reading steps a few times lets the queued message through."""
@@ -3266,7 +3324,10 @@ def test_selftest_reports_each_check_it_passed(
     assert [line for line in out.splitlines() if line.startswith("ok: ")] == [
         "ok: the attached conversation's lock is held by the server alone",
         "ok: the pane matches the attached conversation",
-        "ok: a message sent while agy is idle is processed and shows on the TUI",
+        (
+            "ok: a message sent while agy is idle is processed, and it and the "
+            "reply show on the TUI"
+        ),
         "ok: a message sent during a turn is queued, then processed",
         "ok: a standalone conversation is not listed and holds its own lock",
     ]
@@ -3291,7 +3352,8 @@ def test_selftest_without_yes_starts_nothing(
         ("not-agy", "does not match"),
         ("attached-lock", "lock is not held by the server alone"),
         ("first-drop", "was not processed"),
-        ("no-echo", "does not show on the TUI"),
+        ("no-echo", "do not both show on the TUI"),
+        ("no-reply", "do not both show on the TUI"),
         ("never-queued", "was not queued"),
         ("stuck", "timed out waiting for the queued message"),
         ("solo-lock", "timed out waiting for the standalone conversation's lock"),
@@ -3984,11 +4046,14 @@ def test_watch_reopens_a_silent_stream_and_never_calls_silence_idle(
 
     heard = w.watch.wait(2.0) + w.watch.wait(2.0)
     w.watch.tick(START + 20, heard)
+    w.watch.tick(START + 30)
+    w.watch.tick(START + 40)
     w.watch.wait(0.05)
 
+    # Ten seconds are more than a state needs to last before it is printed.
     assert ("silent", "") in heard
     assert w.lines() == []
-    assert stream_requests(env) == 2
+    assert stream_requests(env) >= 2
 
 
 def test_watch_reports_a_failed_stream_once_with_the_code_only(
@@ -4018,6 +4083,7 @@ def test_watch_stops_following_when_rpc_is_lost(
 ) -> None:
     monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
     w = following(env, capsys)
+    feed = w.watch._feed
     monkeypatch.setattr(al, "lock_holders", lambda path: [])
     monkeypatch.setattr(al.time, "sleep", lambda seconds: None)
 
@@ -4025,6 +4091,8 @@ def test_watch_stops_following_when_rpc_is_lost(
 
     assert w.watch.wait(0.01) == []
     assert stream_requests(env) == 1
+    assert feed is not None and feed._stopped.is_set()
+    assert w.watch._feed is None
 
 
 def test_watch_looks_as_soon_as_the_stream_reports_a_change(
@@ -4095,3 +4163,384 @@ def test_watch_checks_the_lock_at_once_when_the_server_changed(
 
     assert len(asked) == 1
     assert lines[0].startswith("transport: rpc lost (agy 1.6.8")
+
+
+# --- typing needs the bound conversation to be open where the pane is ------------------------
+
+
+def test_runs_under_follows_the_parents(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        al, "parent_pid", lambda pid: {30: 20, 20: 10, 5: 6, 6: 5}.get(pid, 0)
+    )
+
+    assert al.runs_under(30, 10)
+    assert al.runs_under(10, 10)
+    assert not al.runs_under(30, 11)
+    assert not al.runs_under(5, 7)
+
+
+@pytest.mark.parametrize(
+    ("holders", "code", "expected"),
+    [
+        ([], al.EXIT_BINDING, "the pane left the bound conversation"),
+        ([os.getpid() + 9], al.EXIT_BINDING, "open in another agy than the pane's"),
+        (None, al.EXIT_NOT_SENT, "could not be read"),
+    ],
+)
+def test_typing_needs_the_bound_conversation_open_where_the_pane_is(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    holders: list[int] | None,
+    code: int,
+    expected: str,
+) -> None:
+    env.bind()
+    env.live_pane()
+    monkeypatch.setattr(al, "lock_holders", lambda path: holders)
+
+    got, out, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert got == code
+    assert expected in err
+    assert out == ""
+    assert env.tmux.verbs().count("send-keys") == 0
+    assert env.sends() == []
+
+
+def test_conversation_the_pane_left_is_a_stale_binding_without_a_pane_too(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    monkeypatch.setattr(al, "lock_holders", lambda path: [])
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert "bind again" in err
+    assert env.sends() == []
+
+
+def test_typing_is_refused_for_an_unconfirmed_build_when_nothing_holds_the_lock(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.write_daemon(version="9.9.9")
+    monkeypatch.setattr(al, "lock_holders", lambda path: [])
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_BINDING
+    assert "no agy has the bound conversation open" in err
+    assert env.tmux.verbs().count("send-keys") == 0
+
+
+def test_typing_is_allowed_while_the_server_holds_the_lock_of_an_unconfirmed_build(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.live_pane()
+    env.write_daemon(version="9.9.9")
+
+    code, out, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == 0
+    assert out.splitlines()[-1] == "typed"
+    assert env.tmux.typed() == [LINE]
+
+
+def test_text_typed_without_confirmation_is_not_sent_over_rpc_either(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    pane["ignore_enter"] = 99
+    no_rpc(monkeypatch)
+    first, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+    monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid()])
+
+    second, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert (first, second) == (al.EXIT_UNCERTAIN, al.EXIT_NOT_SENT)
+    assert "typed and is not confirmed" in err
+    assert env.sends() == []
+
+
+def test_nothing_is_typed_when_the_send_cannot_be_recorded(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    no_rpc(monkeypatch)
+    monkeypatch.setattr(al, "record_send", lambda facts, entry, transport: False)
+
+    code, _, err = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_NOT_SENT
+    assert "could not be recorded" in err
+    assert env.tmux.typed() == []
+
+
+def box_screen(draft: str) -> str:
+    """A screen whose input box holds `draft`."""
+    return FakeTmux().render({"history": [user_row("earlier")], "draft": draft})
+
+
+def test_box_holds_only_the_typed_line() -> None:
+    assert al.box_holds(box_screen(LINE), LINE)
+    assert al.box_holds(box_screen(LINE[:40]), LINE)
+    assert not al.box_holds(box_screen("the owner is typing " + LINE), LINE)
+    assert not al.box_holds(box_screen("/b"), LINE)
+    assert not al.box_holds(box_screen(""), LINE)
+    assert not al.box_holds("no box here", LINE)
+
+
+def test_enter_is_not_pressed_when_the_owner_typed_into_the_box_too(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    no_rpc(monkeypatch)
+
+    def keys(arguments: tuple[str, ...]) -> tuple[int, str]:
+        if "-l" in arguments:
+            pane["draft"] = "the owner is typing " + arguments[-1]
+        return 0, ""
+
+    env.tmux.hooks["send-keys"] = keys
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert env.tmux.enters() == 0
+
+
+def test_second_enter_is_not_pressed_on_someone_elses_draft(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    pane = env.live_pane()
+    no_rpc(monkeypatch)
+
+    def keys(arguments: tuple[str, ...]) -> tuple[int, str]:
+        if "-l" in arguments:
+            pane["draft"] = arguments[-1]
+        else:
+            pane["draft"] = "what the owner started to write"
+        return 0, ""
+
+    env.tmux.hooks["send-keys"] = keys
+
+    code, _, _ = run(capsys, *send_args(env), "--pane", "lead:0")
+
+    assert code == al.EXIT_UNCERTAIN
+    assert env.tmux.enters() == 1
+
+
+# --- the pending sends stay right under a re-bind, a slow check and a failing disk -----------
+
+
+def test_watch_does_not_call_an_unconfirmed_message_queued(
+    env: Env, capsys: pytest.CaptureFixture[str], watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.send_mode = "drop"
+    code, _, _ = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_UNCERTAIN
+    assert w.ticks(5, 10, 15, 20, 25) == []
+
+
+def test_status_counts_queued_and_unconfirmed_messages_apart(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env, "the first message"))
+    env.send_mode = "drop"
+    run(capsys, *send_args(env, "the second message"))
+
+    _, out, _ = run(capsys, "status", "--ledger", str(env.ledger))
+
+    assert out.splitlines()[-2:] == [
+        "queued lead messages: 1",
+        "unconfirmed lead messages: 1",
+    ]
+
+
+def test_a_message_found_queued_later_is_stored_as_queued(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "drop"
+    run(capsys, *send_args(env))
+    sent = al.load_binding(env.ledger).pending[0]
+    payload = base64.b64encode(b"\x08\x0e" + sent.id.encode() + b"text").decode()
+    env.queued.append({"id": "q", "sender": "user", "stepPayload": payload})
+
+    run(capsys, "status", "--ledger", str(env.ledger))
+
+    assert (sent.state, al.load_binding(env.ledger).pending[0].state) == (
+        "unknown",
+        "queued",
+    )
+
+
+def test_send_stops_when_the_ledger_was_bound_again_meanwhile(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    monkeypatch.setattr(al, "reconcile_pending", lambda session: env.bind(OTHER) and [])
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_BINDING
+    assert "bound again" in err
+    assert env.sends() == []
+    assert al.load_binding(env.ledger).conversation == OTHER
+
+
+def test_a_result_that_cannot_be_stored_is_uncertain_not_a_crash(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    real, calls = al.update_pending, []
+
+    def full_disk(binding: al.Binding, change: Callable) -> bool:
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError(28, "No space left on device")
+        return real(binding, change)
+
+    monkeypatch.setattr(al, "update_pending", full_disk)
+
+    code, _, err = run(capsys, *send_args(env))
+
+    assert code == al.EXIT_UNCERTAIN
+    assert "do not resend" in err
+    assert len(env.sends()) == 1
+
+
+def test_binding_the_same_conversation_again_keeps_its_pending_sends(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+    again = ["--ledger", str(env.ledger), "--conversation", CONV, "--pane", "lead:0"]
+
+    code, _, _ = run(capsys, "bind", *again)
+
+    assert code == 0
+    assert [e.state for e in al.load_binding(env.ledger).pending] == ["queued"]
+
+
+# --- what the watch prints and keeps running ---------------------------------------------------
+
+
+def test_watch_prints_ledger_lines_without_terminal_controls_or_the_token(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.ledger.write_text(f"one\n\x1b[2Jwiped {TOKEN} end\n", encoding="utf-8")
+
+    printed = w.ticks(5)
+
+    assert printed == ["ledger: [2Jwiped [redacted] end"]
+
+
+def test_feed_ends_at_the_next_message_once_stopped(env: Env) -> None:
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter(
+        [update("RUNNING"), 0.3, update("IDLE"), 5.0]
+    )
+    feed = al.StateFeed(client_for(env), CONV)
+    first = feed.wait(2.0)
+
+    feed.stop()
+    feed._thread.join(3.0)
+
+    assert first == [("status", "running")]
+    assert not feed._thread.is_alive()
+    assert feed.wait(0.01) == []
+
+
+def test_feed_reports_a_frame_it_cannot_take_as_a_failure(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*arguments: object) -> Iterator[dict]:
+        raise RecursionError
+        yield {}
+
+    client = client_for(env)
+    monkeypatch.setattr(client, "stream", broken)
+
+    feed = al.StateFeed(client, CONV)
+
+    assert feed.wait(2.0) == [("failed", "unreadable")]
+
+
+def test_watch_waits_before_reopening_a_stream_that_ended(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    env.fake.streams["StreamAgentStateUpdates"] = lambda body: iter(
+        [update("IDLE"), ("end", {})]
+    )
+    w = following(env, capsys)
+    heard: list[tuple[str, str]] = []
+    for _ in range(4):
+        if ("ended", "") in heard:
+            break
+        heard += w.watch.wait(0.5)
+
+    w.watch.tick(START + 5, heard)
+    w.watch.tick(START + 10)
+    w.watch.tick(START + 15)
+    soon = stream_requests(env)
+    w.watch.tick(START + 40)
+    w.watch.wait(0.5)
+
+    assert ("ended", "") in heard
+    assert w.lines() == []
+    assert (soon, stream_requests(env)) == (1, 2)
+
+
+def test_watch_checks_the_lock_again_after_the_clock_was_set_back(
+    env: Env, watching: Callable[..., Watching], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "TRANSPORT_EVERY_SECONDS", 60.0)
+    asked: list[Path] = []
+    monkeypatch.setattr(
+        al, "lock_holders", lambda path: asked.append(path) or [os.getpid()]
+    )
+    w = watching()
+
+    w.ticks(5)
+    same_verdict = len(asked)
+    w.ticks(-3600)
+
+    assert (same_verdict, len(asked)) == (1, 2)
+
+
+# --- rows that open with a slash -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "/boost Lead (advisor). ruling: something meant for another conversation",
+        "/tmp/notes.md is where the other conversation keeps its plan",
+    ],
+)
+def test_foreign_lead_message_or_path_is_not_taken_for_a_command(row: str) -> None:
+    screen = "\n".join([f"> {row}", "  Working on it.", RULE * 2, ">", RULE * 2])
+
+    assert al.match_screen(screen, STEPS) == "mismatch"
+
+
+def test_command_agy_handled_itself_still_decides_nothing() -> None:
+    lines = SCREEN.splitlines()
+    lines.insert(5, "> /model")
+
+    assert al.match_screen("\n".join(lines), STEPS) == "match"
