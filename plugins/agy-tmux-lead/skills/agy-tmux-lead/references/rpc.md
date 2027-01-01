@@ -194,6 +194,26 @@ tests use it.
   keep the server from loading a conversation, so it is not used.
 - The input box is a `>` row between two rule rows. A hint in it is dim
   (SGR 90). The settings screen opens below the box and leaves it visible.
+- `lsof` looks at every process to find who has a file open. On a busy
+  machine that took four seconds per call, so a send takes about ten seconds,
+  and the watch repeats the lock check once a minute, or at once when the
+  server changed or a call failed. The kernel can say instantly that the lock
+  is held (`F_GETLK`) but not by whom, because agy takes it with `flock`.
+- `/clear` and `/fork` in the pane make the server release the old
+  conversation's lock at once, so RPC stops with "no process holds the
+  conversation's lock". With `--pane` the message is then typed into whatever
+  the pane shows now, and the first output line says why.
+- After `/fork` and `/resume <old id>`, the copy and the original have the same
+  `lastUserInputTime`; the helper refuses until a new message makes them
+  differ.
+- The server records a slash message with the command in front of the text
+  (`/boost Lead (advisor). ...`), for a message typed in the TUI and for one
+  the helper sent alike; both carry the same structured slash item.
+- `/swarm` and `/teamwork` sent by the helper were taken and answered. With a
+  one-line request agy answered directly; whether several agents start was not
+  observed.
+- Esc on an idle pane opens agy's transcript view, which takes every key. The
+  helper sees no input box there and does not type.
 - tmux reports a pane's command as the shell when agy was started through a
   compound shell command, and as `agy` when started from an interactive shell
   or directly.

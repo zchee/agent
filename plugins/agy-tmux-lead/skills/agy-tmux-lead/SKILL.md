@@ -228,6 +228,8 @@ doubt the rest. Do not write the slash command or the label into the body.
 $LEAD send --ledger "$LEDGER" --kind ruling --slash boost --text-file <file> --pane "$PANE"
 ```
 
+- **It takes several seconds.** Each send checks who holds the conversation's
+  lock, and that check is slow on a busy machine. Do not run two sends at once.
 - **When agy takes it.** By default agy takes the message after the turn it
   is running, so you do not have to wait for a milestone before sending, and
   the turn is not interrupted. `--when next` puts the message in front of

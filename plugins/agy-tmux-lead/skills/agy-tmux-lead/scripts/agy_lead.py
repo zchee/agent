@@ -93,7 +93,8 @@ CONNECT_CODES = frozenset(
 END_STREAM_FLAG = 0x02
 MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_FRAME_BYTES = 64 * 1024 * 1024
-LSOF_TIMEOUT_S = 5.0
+# lsof looks at every process to find who has a file open; seconds on a busy machine.
+LSOF_TIMEOUT_S = 20.0
 LEAD_MESSAGE_ID_PREFIX = "agy-lead-"
 SENDER_LABEL = "Lead (advisor)."
 KIND_LABELS = {"ruling": "ruling", "advice": "advice, not a ruling"}
@@ -126,6 +127,9 @@ WATCH_MIN_TICK_SECONDS = 1.0
 # stream is reopened after this long without a frame instead of being trusted.
 STREAM_SILENCE_SECONDS = 60.0
 STREAM_RETRY_SECONDS = 30.0
+# A watch only reads, so it repeats the slow lock check this often; a send
+# always checks.
+TRANSPORT_EVERY_SECONDS = 60.0
 # A run state is reported once it lasted this long, so a turn that flips between
 # running and idle every few seconds produces one line and not a stream of them.
 STATE_HOLD_SECONDS = 8.0
@@ -848,13 +852,17 @@ class Session:
         return count if isinstance(count, int) and _valid_int(count, 0, 2**31) else 0
 
 
-def open_session(binding: Binding) -> Session:
+def open_session(binding: Binding, transport: Transport | None = None) -> Session:
     """Run the checks for the bound conversation and read its summary.
 
     The lock check runs before the first call, so a conversation the shared server
     does not hold is never touched.
+
+    Args:
+        binding: The bound conversation.
+        transport: A verdict made moments ago, to use instead of checking again.
     """
-    transport = check_transport(binding.conversation)
+    transport = transport or check_transport(binding.conversation)
     if transport.reason or transport.daemon is None:
         return Session(binding, transport.reason, transport.daemon)
     client = Client(transport.daemon)
@@ -1780,6 +1788,8 @@ class Watch:
         self._changed = 0.0
         self._next_hosting = self._next_binding = 0.0
         self._feed: StateFeed | None = None
+        self._transport: Transport | None = None
+        self._transport_for = ("", 0.0)
         self._stream_failed = False
         self._next_feed = 0.0
 
@@ -1794,12 +1804,29 @@ class Watch:
             return None
         return text.splitlines()
 
-    def _session(self) -> tuple[Session | None, str]:
+    def _session(self, now: float) -> tuple[Session | None, str]:
+        """The bound conversation's session, with the lock check made at most
+        every TRANSPORT_EVERY_SECONDS while the server stays the same."""
         try:
-            session = open_session(load_binding(self.options.ledger))
+            binding = load_binding(self.options.ledger)
+            server = repr(load_daemon())
         except LeadError as error:
+            self._transport = None
             return None, str(error)
-        return (session, "") if session.client is not None else (None, session.reason)
+        conversation, checked = self._transport_for
+        fresh = now - checked < TRANSPORT_EVERY_SECONDS
+        if (
+            self._transport is None
+            or not fresh
+            or conversation != binding.conversation + server
+        ):
+            self._transport = check_transport(binding.conversation)
+            self._transport_for = (binding.conversation + server, now)
+        session = open_session(binding, self._transport)
+        if session.client is None:
+            self._transport = None
+            return None, session.reason
+        return session, ""
 
     def _save(self, now: float) -> None:
         state = {
@@ -1824,7 +1851,7 @@ class Watch:
         lines = self._ledger_lines() or []
         self._lines = len(lines)
         self._hosted = hosting_state(self.options.repo)
-        session, reason = self._session()
+        session, reason = self._session(now)
         view = read_pane(self.options.pane, self.options.tmux_socket)
         facts = ["transport rpc" if session else f"transport pane ({reason})"]
         if session:
@@ -1930,12 +1957,13 @@ class Watch:
                 self._say("hosting", now, f"{hosted} (was {self._hosted or 'unread'})")
                 self._hosted = hosted
         view = read_pane(self.options.pane, self.options.tmux_socket)
-        session, reason = self._session()
+        session, reason = self._session(now)
         if session:
             try:
                 self._watch_agy(now, session, view)
             except RpcError as error:
                 session, reason = None, str(error)
+                self._transport = None
         if self._rpc and session is None:
             self._say("transport", now, f"rpc lost ({reason}); watching the pane only")
         elif session and not self._rpc:
@@ -2258,6 +2286,10 @@ class SelfTest:
     def clean_up(self) -> None:
         """End both sessions and delete the conversations this test created."""
         tmux(self.socket_name, "kill-server")
+        # tmux can leave the socket of a killed server behind.
+        folder = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
+        with contextlib.suppress(OSError):
+            (folder / self.socket_name).unlink()
         if self.created:
             time.sleep(SELFTEST_SETTLE_SECONDS)
             run_agy("conversations", "clean", "--yes", *self.created)

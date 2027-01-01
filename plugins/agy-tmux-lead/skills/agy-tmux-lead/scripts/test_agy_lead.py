@@ -485,6 +485,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     monkeypatch.setattr(al, "TYPE_SETTLE_SECONDS", 0.0)
     monkeypatch.setattr(al, "KEYS_CONFIRM_SECONDS", 0.4)
     monkeypatch.setattr(al, "KEYS_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(al, "TRANSPORT_EVERY_SECONDS", 0.0)
     result.write_daemon()
     yield result
     fake.stop()
@@ -4003,6 +4004,7 @@ def test_watch_reports_a_failed_stream_once_with_the_code_only(
     soon = stream_requests(env)
     w.watch.tick(START + 10, [("failed", "unavailable")])
     w.watch.tick(START + 40)
+    w.watch.wait(2.0)
 
     assert w.lines() == [
         "stream: failed (unavailable); agy's state is read from the list"
@@ -4058,3 +4060,38 @@ def test_watch_looks_as_soon_as_the_stream_reports_a_change(
     assert code == 0
     assert out.splitlines()[1:] == ["ledger: two"]
     assert time.monotonic() - started < al.WATCH_TICK_SECONDS
+
+
+def test_watch_repeats_the_lock_check_only_once_in_a_while(
+    env: Env, watching: Callable[..., Watching], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "TRANSPORT_EVERY_SECONDS", 60.0)
+    asked: list[Path] = []
+    monkeypatch.setattr(
+        al, "lock_holders", lambda path: asked.append(path) or [os.getpid()]
+    )
+    w = watching()
+    armed = len(asked)
+
+    w.ticks(5, 10, 15, 55)
+    before = len(asked)
+    w.ticks(65)
+
+    assert (armed, before, len(asked)) == (1, 1, 2)
+
+
+def test_watch_checks_the_lock_at_once_when_the_server_changed(
+    env: Env, watching: Callable[..., Watching], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(al, "TRANSPORT_EVERY_SECONDS", 60.0)
+    asked: list[Path] = []
+    monkeypatch.setattr(
+        al, "lock_holders", lambda path: asked.append(path) or [os.getpid()]
+    )
+    w = watching()
+    env.write_daemon(version="1.6.8")
+
+    lines = w.ticks(5)
+
+    assert len(asked) == 1
+    assert lines[0].startswith("transport: rpc lost (agy 1.6.8")
