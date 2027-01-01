@@ -18,7 +18,8 @@ refuses otherwise.
   If agy exited, the text and Enter go to a shell.
 - The input box is at the bottom and empty: a row that is `>` alone, or `>`
   followed by a dim hint, between two rule rows, with nothing but the status
-  bar under it.
+  bar under it. A draft too long for one row continues on indented rows
+  inside the same box; a box with such rows is not empty.
 - No dialog is open. A question and the trust prompt replace the input box;
   the settings screen opens below a box that has lost the focus. In both
   cases Enter answers or searches.

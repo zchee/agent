@@ -11,7 +11,8 @@ that server on `127.0.0.1`, with the token from the server's daemon file
 (`~/.gemini/antigravity-cli/daemon/cli-server.json`). This RPC is private to
 agy: nothing documents it and a release can change it. The owner accepted that
 on 2027-01-01. The helper therefore uses it only when every check below
-passes, and types into the pane otherwise.
+passes. When one fails it sends nothing, or, with `--pane` and only while the
+conditions for typing hold, types the message into the pane.
 
 Never call the server yourself (no `curl`, no script of your own) and never
 read the daemon file. A call outside the helper skips the checks, and the
@@ -76,9 +77,12 @@ being visible:
   and a row shorter than 16 letters or digits has to be all of it. A long row
   that is something else means the pane shows another conversation
   (`mismatch`); a short one decides nothing.
-- A visible row that starts with a slash command and is not that message
-  decides nothing. agy shows commands it handles itself (`/settings`,
-  `/model ...`) like user messages, but they never become steps.
+- A visible row that opens with a slash command (`/word`, alone or with
+  arguments), does not carry the lead's label and is not that message decides
+  nothing. agy shows commands it handles itself (`/settings`, `/model ...`)
+  like user messages, but they never become steps. A row with the lead's
+  label (`/boost Lead (advisor). ...`) and a path such as `/tmp/notes.md ...`
+  are user messages like any other.
 - With no such row on screen, a line of one of agy's three newest replies (at
   least 24 letters or digits) must be visible. Command lines do not count: two
   conversations in one repository run the same commands. A Markdown link in a
@@ -91,9 +95,6 @@ being visible:
   mismatch, for a pane that is gone, runs another process or sits in another
   directory, and for a fork twin, never for undecidable; `binding: matches
   again` follows when the pane shows the conversation again.
-- A row that opens with a slash command decides nothing only when it is a
-  bare command without the lead's label. `/boost Lead (advisor). ...` and a
-  path such as `/tmp/notes.md ...` are user messages like any other.
 - A bind keeps the pane's tmux id and agy's process id. A pane that runs
   another process, or sits in another directory, is not the bound agy, for
   RPC and for typing alike.
@@ -205,7 +206,10 @@ tests use it.
 - `disableRehydration` on a step read returns tool steps untyped. It does not
   keep the server from loading a conversation, so it is not used.
 - The input box is a `>` row between two rule rows. A hint in it is dim
-  (SGR 90). The settings screen opens below the box and leaves it visible.
+  (SGR 90). A draft too long for one row wraps at a word and continues on
+  rows indented by two spaces inside the box; a 301-character line over
+  three rows was typed, entered and confirmed. The settings screen opens
+  below the box and leaves it visible.
 - `lsof` looks at every process to find who has a file open. On a busy
   machine that took four seconds per call, so a send takes about ten seconds,
   and the watch repeats the lock check once a minute, or at once when the
@@ -220,7 +224,10 @@ tests use it.
   message is the same short text (`continue`), nor two whose replies share
   the one line `bind` looks for. Either matters only while the bound
   conversation is open in a second TUI as well, because otherwise its lock is
-  released and nothing is sent.
+  released and nothing is sent. Typing has the same limit: the lock says that
+  some TUI has the bound conversation open, not that the pane does. With the
+  conversation open in a second TUI, the pane on another one and RPC not
+  usable, the message is typed into the pane's conversation.
 - After `/fork` and `/resume <old id>`, the copy and the original have the same
   `lastUserInputTime`; the helper refuses until a new message makes them
   differ.

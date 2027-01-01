@@ -190,10 +190,14 @@ it. After that the watch prints one line per event and nothing in between:
 1. Read what changed:
 
    ```bash
-   $LEAD status --ledger "$LEDGER"           # transport, run state, steps, waiting, queued
+   $LEAD status --ledger "$LEDGER"           # transport, run state, steps, waiting, lead messages
    $LEAD tail --ledger "$LEDGER" --max 12     # the newest steps, one line each
    ```
 
+   `status` counts your messages that wait behind a turn (`queued lead
+   messages`) apart from those whose delivery is not known yet (`unconfirmed
+   lead messages`); read `tail` before you send anything again while the
+   second count is not 0.
    `tail` marks each user message `(lead)` or `(owner)`. When `status` says
    `transport: send-keys (...)`, `tail` cannot read the conversation: read the
    pane instead (`tmux capture-pane -p -t "$PANE"`; it shows the visible rows
@@ -253,7 +257,7 @@ What the command says, and what you do next:
 | `transport: send-keys (<reason>)` then `typed` | The server path was not usable; the message was typed and shows on the pane. | Note the reason. |
 | exit 3, `not sent: ...` | Nothing reached agy. | Read the reason; fix it or report to the owner. |
 | exit 4, `delivery unknown` or `typed, but ...` | It may or may not have arrived. | **Do not send it again.** Read `tail` and the pane, then decide. |
-| exit 5 | The pane does not show the bound conversation or has left it (`/clear`, `/fork`, `/resume`), or the ledger is not bound. Nothing was sent or typed. | `bind` again; if it refuses, report to the owner. |
+| exit 5 | The pane does not show the bound conversation or has left it (`/clear`, `/fork`, `/resume`), or the ledger is not bound. Nothing was sent or typed. | Get the id of the conversation the pane shows now: the owner tells you, or you ask agy for it by hand (`references/send-keys.md`; `send` will not type for a ledger whose binding is stale). Then `bind` again; if it refuses, report to the owner. |
 | exit 1 | The helper itself failed (`internal error (...)`). | For a send, treat it as exit 4. |
 
 The same text is refused while an earlier send of it is queued or
