@@ -2,8 +2,9 @@
 
 `agy_lead.py` does everything below when it can: `watch` replaces both watch
 scripts, and `send --pane` types the message under the same conditions. Use
-this page when the helper itself cannot run (no `python3`, no `lsof`), or to
-understand what the helper does when it reports `transport: send-keys`.
+this page when the helper itself cannot run (no `python3`; without `lsof` it
+sends nothing for a bound ledger), or to understand what the helper does when
+it reports `transport: send-keys`.
 
 The pane is all you have here. agy's screen is an alternate screen without
 scrollback, so a capture shows the visible rows only.
@@ -21,6 +22,9 @@ refuses otherwise.
 - No dialog is open. A question and the trust prompt replace the input box;
   the settings screen opens below a box that has lost the focus. In both
   cases Enter answers or searches.
+- The pane still shows the conversation you are leading. After `/clear`,
+  `/fork` or `/resume` it shows another one. The helper checks this through
+  the conversation's lock; by hand, read the screen.
 - The message is one line. A newline submits early.
 - You are not trying to interrupt a running turn. Typed text is queued until
   the turn ends; it cannot stop agy.

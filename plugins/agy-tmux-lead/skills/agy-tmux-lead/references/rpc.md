@@ -81,16 +81,27 @@ being visible:
   `/model ...`) like user messages, but they never become steps.
 - With no such row on screen, a line of one of agy's three newest replies (at
   least 24 letters or digits) must be visible. Command lines do not count: two
-  conversations in one repository run the same commands.
+  conversations in one repository run the same commands. A Markdown link in a
+  reply is compared by its text; the TUI does not show its target.
 - `bind` is stricter: it wants the newest user message and a line of agy's
   reply to it, because two conversations can start from the same prompt. Bind
   after agy has answered, while both are on screen.
 - Nothing recognisable is `undecidable`. `bind` and `send` refuse on mismatch
-  and on undecidable alike (exit 5). `watch` reports only a mismatch as
-  `binding: lost`.
+  and on undecidable alike (exit 5). `watch` prints `binding: lost` for a
+  mismatch, for a pane that is gone, runs another process or sits in another
+  directory, and for a fork twin, never for undecidable; `binding: matches
+  again` follows when the pane shows the conversation again.
+- A row that opens with a slash command decides nothing only when it is a
+  bare command without the lead's label. `/boost Lead (advisor). ...` and a
+  path such as `/tmp/notes.md ...` are user messages like any other.
 - A bind keeps the pane's tmux id and agy's process id. A pane that runs
   another process, or sits in another directory, is not the bound agy, for
   RPC and for typing alike.
+- Typing also needs the bound conversation's lock to be held, by the shared
+  server or by a process that runs under the pane. agy lets go of the lock
+  the moment its TUI leaves the conversation, while the pane's process and
+  directory stay the same; with no holder, or a holder that cannot be read,
+  nothing is typed.
 - A second conversation in the same workspace with the same
   `lastUserInputTime` means a fork just happened; the helper refuses until
   the two differ. Only summaries are compared; no other conversation's steps
@@ -156,7 +167,8 @@ agy's `trustedWorkspaces`. It records the build only when all of these hold:
 
 - the attached conversation's lock is held by the server alone;
 - the pane match finds that conversation on the TUI;
-- a message sent while agy is idle is processed and shows on the TUI;
+- a message sent while agy is idle is processed, and it and agy's reply show
+  on the TUI (the reply is a word the message does not contain);
 - a message sent during a turn is queued, then processed;
 - the standalone conversation is not listed by the server and holds its own
   lock. That conversation is only looked at.
@@ -174,7 +186,7 @@ it), all readable by you only:
 |---|---|
 | `bindings/<hash>.json` | one ledger's conversation, pane, and sends not yet confirmed |
 | `watch/<hash>.json` | ledger line count, hosting state and step count last seen |
-| `sends.jsonl` | one line per send: time, transport, conversation, kind, a hash of the text, result. Never the text |
+| `sends.jsonl` | one line per RPC send, and for a typed send one line before typing (`typed-unconfirmed`) and one more when the pane shows it (`typed`): time, transport, conversation, kind, a hash of the text, result. Never the text |
 | `confirmed-builds.json` | builds `selftest` confirmed |
 
 `AGY_LEAD_AGY_HOME` points the helper at another agy data directory; the
@@ -201,8 +213,14 @@ tests use it.
   is held (`F_GETLK`) but not by whom, because agy takes it with `flock`.
 - `/clear` and `/fork` in the pane make the server release the old
   conversation's lock at once, so RPC stops with "no process holds the
-  conversation's lock". With `--pane` the message is then typed into whatever
-  the pane shows now, and the first output line says why.
+  conversation's lock". The helper then refuses with exit 5, with or without
+  `--pane`: the pane shows a conversation nobody bound. `/resume <other id>`
+  was not measured; the same rule applies if it releases the lock too.
+- The pane match cannot tell two conversations apart whose newest user
+  message is the same short text (`continue`), nor two whose replies share
+  the one line `bind` looks for. Either matters only while the bound
+  conversation is open in a second TUI as well, because otherwise its lock is
+  released and nothing is sent.
 - After `/fork` and `/resume <old id>`, the copy and the original have the same
   `lastUserInputTime`; the helper refuses until a new message makes them
   differ.

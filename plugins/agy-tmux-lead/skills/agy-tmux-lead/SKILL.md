@@ -155,9 +155,10 @@ it. After that the watch prints one line per event and nothing in between:
 | `agy <time>: waiting for an answer (<kind>)` | agy asks something. The kind is named, the question is not: read it with `tail` or on the pane. |
 | `lead message <time>: processed` | agy took a message of yours that was queued behind a turn. |
 | `lead message <time>: still queued although agy is idle` | Your message waits and nothing is running. agy delivers a queue after a failed turn only with the next user message: tell the owner. |
-| `binding <time>: lost (<reason>)` | The pane no longer shows the bound conversation (`/resume`, `/clear`, `/fork`, agy exited). Nothing can be sent until you `bind` again. |
+| `binding <time>: lost (<reason>)` | The pane shows a user message the bound conversation does not have, runs another process, sits in another directory or is gone, or a fork made a twin of the conversation. A send stops with exit 5 while this holds. `binding <time>: matches again` follows if the pane shows the bound conversation again; if it does not, `bind` again. |
 | `stream <time>: failed (<code>); agy's state is read from the list` | The state stream broke. The watch still reads agy's state every few seconds and reopens the stream; nothing to do. |
-| `transport <time>: rpc lost (<reason>); watching the pane only` | The server path is gone; ledger, hosting and pane events continue. `rpc again` follows when it is back. |
+| `transport <time>: rpc lost (<reason>); watching the pane only` | The server path is gone; ledger, hosting and pane events continue. `rpc again` follows when it is back. With the reason `no process holds the conversation's lock` the pane left the conversation (`/clear`, `/fork`, `/resume`, agy exited): a send stops with exit 5 until you `bind` again. |
+| `pane <time>: gone` | tmux no longer has the pane. Tell the owner. |
 | `pane <time>: quiet for Ns; input box <state>` | The pane stopped changing. agy finished, waits for you or the owner, waits on CI, or shows a prompt the server does not report. Read the pane. |
 
 - An event carries facts, never conversation text. The owner may be talking
@@ -239,8 +240,9 @@ $LEAD send --ledger "$LEDGER" --kind ruling --slash boost --text-file <file> --p
   that has to be typed into the pane must be one line.
 - **`--pane "$PANE"`** allows the helper to type the message into the pane
   when the server certainly took nothing. Leave it out and the command stops
-  with exit 3 instead. Typing happens only while the pane runs agy and shows
-  an empty input box with no dialog open, and never for `--when next`.
+  with exit 3 instead. Typing happens only while the pane runs the bound agy
+  with the bound conversation open, shows an empty input box with no dialog
+  open, and never for `--when next`.
 
 What the command says, and what you do next:
 
@@ -251,7 +253,8 @@ What the command says, and what you do next:
 | `transport: send-keys (<reason>)` then `typed` | The server path was not usable; the message was typed and shows on the pane. | Note the reason. |
 | exit 3, `not sent: ...` | Nothing reached agy. | Read the reason; fix it or report to the owner. |
 | exit 4, `delivery unknown` or `typed, but ...` | It may or may not have arrived. | **Do not send it again.** Read `tail` and the pane, then decide. |
-| exit 5 | The pane does not show the bound conversation, or the ledger is not bound. | `bind` again; if it refuses, report to the owner. |
+| exit 5 | The pane does not show the bound conversation or has left it (`/clear`, `/fork`, `/resume`), or the ledger is not bound. Nothing was sent or typed. | `bind` again; if it refuses, report to the owner. |
+| exit 1 | The helper itself failed (`internal error (...)`). | For a send, treat it as exit 4. |
 
 The same text is refused while an earlier send of it is queued or
 unconfirmed. A correction of your own earlier message is a second short
