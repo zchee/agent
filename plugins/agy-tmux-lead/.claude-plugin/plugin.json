@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "agy-tmux-lead",
-  "version": "0.1.0",
-  "description": "Leads agy, the Antigravity CLI, running in a tmux pane: hands it units with a brief and a ledger, watches it without interrupting, checks its claims against primary sources, and sends advice or rulings.",
+  "version": "0.2.0",
+  "description": "Leads agy, the Antigravity CLI, running in a tmux pane: hands it units with a brief and a ledger, watches its run state without interrupting, checks its claims against primary sources, and sends advice or rulings through agy's local server or, when that is not usable, by typing into the pane.",
   "author": {
     "name": "Koichi Shiraishi"
   },

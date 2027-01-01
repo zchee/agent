@@ -3099,7 +3099,7 @@ class World:
 
     Starting the `attached` session makes the shared server list a new
     conversation and hold its lock; starting `standalone` creates a lock held by
-    that pane's process. `flaws` switches on one deviation at a time.
+    that pane's process. `flaws` switches on one fault at a time.
     """
 
     env: Env
