@@ -25,6 +25,7 @@ import base64
 import binascii
 import contextlib
 import errno
+import fcntl
 import hashlib
 import http.client
 import json
@@ -115,6 +116,16 @@ SNAPSHOT_TIMEOUT_SECONDS = 3.0
 UNCONFIRMED_HOLD_SECONDS = 600.0
 TMUX_TIMEOUT_S = 10.0
 TYPE_SETTLE_SECONDS = 1.0
+WATCH_TICK_SECONDS = 5.0
+# A run state is reported once it lasted this long, so a turn that flips between
+# running and idle every few seconds produces one line and not a stream of them.
+STATE_HOLD_SECONDS = 8.0
+QUIET_AFTER_SECONDS = 90.0
+HOSTING_EVERY_SECONDS = 30.0
+BINDING_EVERY_SECONDS = 30.0
+HOSTING_TIMEOUT_S = 20.0
+MAX_CATCHUP_LINES = 12
+LEDGER_LINE_CHARS = 320
 KEYS_CONFIRM_SECONDS = 8.0
 KEYS_POLL_SECONDS = 0.5
 # Steps read to compare a conversation with a pane, and how many of the newest
@@ -670,6 +681,34 @@ def save_binding(binding: Binding) -> None:
     write_private(_binding_path(binding.ledger), json.dumps(asdict(binding), indent=1))
 
 
+@contextlib.contextmanager
+def binding_lock(ledger: str) -> Generator[None, None, None]:
+    """Hold the lock under which one ledger's binding file is read and rewritten.
+
+    A send and a running watch are separate processes that both change the list
+    of pending sends.
+    """
+    path = _binding_path(ledger).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def update_pending(
+    binding: Binding, change: Callable[[list[PendingSend]], list[PendingSend]]
+) -> None:
+    """Apply `change` to the stored pending sends and save, under the lock."""
+    with binding_lock(binding.ledger):
+        with contextlib.suppress(LeadError):
+            binding.pending = load_binding(Path(binding.ledger)).pending
+        binding.pending = change(binding.pending)
+        save_binding(binding)
+
+
 def _pending_from(value: object) -> list[PendingSend]:
     entries: list[PendingSend] = []
     for item in as_list(value):
@@ -1006,17 +1045,19 @@ def visible_user_messages(screen: str) -> list[tuple[str, bool]]:
     """First rows of the user messages a screen shows, oldest first.
 
     agy marks a user message, a selected dialog option and its input box the same
-    way; the last marked row is the box or the option, so it is left out.
+    way; the last marked row is the box or the option, so it is left out. An
+    empty box is the mark alone.
 
     Returns:
         (text, slashed) pairs. `slashed` rows began with a slash command, which is
         dropped from the text: the conversation records it apart from the message,
         and commands that agy handles itself are shown but never become steps.
     """
+    bare = USER_MARK.rstrip()
     marked = [
         line[len(USER_MARK) :]
         for line in screen.splitlines()
-        if line.startswith(USER_MARK)
+        if line.startswith(USER_MARK) or line.rstrip() == bare
     ]
     return [
         (SLASH_PREFIX_RE.sub("", text, count=1), text.startswith("/"))
@@ -1116,29 +1157,45 @@ def has_twin(session: Session) -> bool:
     )
 
 
-def verify_binding(
+def binding_verdict(
     session: Session, view: PaneView | None, steps: list[dict[str, object]]
-) -> str:
-    """Why the pane cannot be taken as showing the bound conversation, or ""."""
+) -> tuple[str, str]:
+    """Whether the pane shows the bound conversation.
+
+    Returns:
+        ("ok", ""), ("undecidable", reason) when nothing on the pane identifies
+        the conversation, or ("lost", reason) when the pane is gone, runs
+        something else, or shows another conversation.
+    """
     if view is None:
-        return "the pane could not be read"
+        return "lost", "the pane could not be read"
     if view.command != "agy":
-        return "the pane is not running agy"
+        return "lost", "the pane is not running agy"
     workspaces = {_uri_path(uri) for uri in workspace_uris(session.summary)} - {""}
     # An empty path would resolve to this process's own directory.
     if not view.path or os.path.realpath(view.path) not in workspaces:
-        return "the pane's directory is not a workspace of the conversation"
+        return "lost", "the pane's directory is not a workspace of the conversation"
     if has_twin(session):
-        return (
+        return "lost", (
             "another conversation in this workspace has the same last user message "
             "(a fork?); bind again once they differ"
         )
     verdict = match_screen(view.screen, steps)
     if verdict == "mismatch":
-        return "the pane shows a user message that is not in the bound conversation"
+        return (
+            "lost",
+            "the pane shows a user message that is not in the bound conversation",
+        )
     if verdict == "undecidable":
-        return "nothing on the pane identifies the bound conversation"
-    return ""
+        return "undecidable", "nothing on the pane identifies the bound conversation"
+    return "ok", ""
+
+
+def verify_binding(
+    session: Session, view: PaneView | None, steps: list[dict[str, object]]
+) -> str:
+    """Why the pane cannot be taken as showing the bound conversation, or ""."""
+    return binding_verdict(session, view, steps)[1]
 
 
 def _message_ids(steps: list[dict[str, object]]) -> dict[str, int]:
@@ -1204,24 +1261,28 @@ def reconcile_pending(session: Session) -> list[PendingSend]:
         return []
     offset = min(entry.steps_before for entry in binding.pending)
     processed = _message_ids(read_steps(session, offset))
-    waiting = [entry for entry in binding.pending if entry.id not in processed]
-    queued = queued_message_ids(session, {entry.id for entry in waiting})
-    keep: list[PendingSend] = []
-    for entry in waiting:
-        if queued is None:
-            keep.append(entry)
-        elif entry.id in queued:
-            entry.state = "queued"
-            keep.append(entry)
-        elif (
-            entry.state == "unknown"
-            and time.time() - entry.sent_at < UNCONFIRMED_HOLD_SECONDS
-        ):
-            keep.append(entry)
+    asked = {entry.id for entry in binding.pending}
+    queued = queued_message_ids(session, asked - set(processed))
+    checked_at = time.time()
+
+    def settle(stored: list[PendingSend]) -> list[PendingSend]:
+        keep: list[PendingSend] = []
+        for entry in stored:
+            recent = checked_at - entry.sent_at < UNCONFIRMED_HOLD_SECONDS
+            if entry.id in processed:
+                continue
+            if entry.id not in asked or queued is None:
+                keep.append(entry)
+            elif entry.id in queued:
+                entry.state = "queued"
+                keep.append(entry)
+            elif entry.state == "unknown" and recent:
+                keep.append(entry)
+        return keep
+
     done = [entry for entry in binding.pending if entry.id in processed]
-    if len(keep) != len(binding.pending):
-        binding.pending = keep
-        save_binding(binding)
+    if settle(list(binding.pending)) != binding.pending:
+        update_pending(binding, settle)
     return done
 
 
@@ -1378,8 +1439,7 @@ def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
     if entry.state == "processed":
         emit(f"accepted step={entry.steps_before}")
         return EXIT_OK
-    binding.pending.append(entry)
-    save_binding(binding)
+    update_pending(binding, lambda stored: [*stored, entry])
     if entry.state == "queued":
         emit("accepted queued")
         return EXIT_OK
@@ -1388,6 +1448,314 @@ def send_over_rpc(session: Session, args: argparse.Namespace, text: str) -> int:
         f"delivery unknown ({detail}); do not resend, read tail and the pane",
         EXIT_UNCERTAIN,
     )
+
+
+def _run_text(command: list[str], cwd: Path | None = None) -> str:
+    try:
+        done = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=HOSTING_TIMEOUT_S,
+            check=False,
+            cwd=cwd,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def hosting_state(repo: Path) -> str:
+    """The head of `main` on origin and the open pull requests with their heads.
+
+    Returns:
+        For example "main=0123abcd open=[12:feedface]", or "" when origin cannot
+        be read. The pull requests show as "?" when gh cannot list them.
+    """
+    git, gh = shutil.which("git"), shutil.which("gh")
+    if git is None:
+        return ""
+    head = _run_text([git, "-C", str(repo), "ls-remote", "origin", "refs/heads/main"])
+    if not re.match(r"[0-9a-f]{8}", head):
+        return ""
+    pulls = "?"
+    listing = (
+        _run_text([gh, "pr", "list", "--json", "number,headRefOid"], repo) if gh else ""
+    )
+    with contextlib.suppress(ValueError):
+        entries = [as_dict(entry) for entry in as_list(json.loads(listing))]
+        pulls = ",".join(
+            f"{entry['number']}:{as_str(entry.get('headRefOid'))[:8]}"
+            for entry in entries
+            if _valid_int(entry.get("number"), 1, 2**31)
+        )
+    return f"main={head[:8]} open=[{pulls}]"
+
+
+def _clock(now: float, zone: bool = False) -> str:
+    return time.strftime("%H:%M:%S %Z" if zone else "%H:%M:%S", time.localtime(now))
+
+
+def _basic_state(summary: dict[str, object]) -> str:
+    return run_state(summary).split(" ")[0]
+
+
+def _box_words(view: PaneView) -> str:
+    return {"empty": "empty", "text": "has text"}.get(input_box(view.raw), "not shown")
+
+
+def _digest(view: PaneView | None) -> str:
+    return hashlib.sha256(view.screen.encode()).hexdigest() if view else ""
+
+
+@dataclass(frozen=True)
+class WatchOptions:
+    """What one watch looks at."""
+
+    ledger: Path
+    repo: Path
+    pane: str
+    tmux_socket: str = ""
+
+
+class Watch:
+    """Prints one line per event about an agy run and nothing in between.
+
+    Events are new ledger lines, changes of `main` and the pull requests, agy's
+    run state once it lasted, a step that waits for an answer, what became of a
+    queued lead message, a binding that stopped matching, the loss of the RPC
+    path, and a pane that stopped changing. A line states facts; conversation
+    text is never printed. What was last seen is kept per ledger, so a start
+    after a gap reports what changed while nothing was watching.
+    """
+
+    def __init__(self, options: WatchOptions) -> None:
+        self.options = options
+        self.events = 0
+        ledger = str(options.ledger.resolve())
+        key = hashlib.sha256(ledger.encode()).hexdigest()[:24]
+        self._ledger = ledger
+        self._state_path = state_home() / "watch" / f"{key}.json"
+        self._lines = 0
+        self._hosted = ""
+        self._steps = 0
+        self._rpc = False
+        self._reported = self._candidate = ""
+        self._candidate_since = 0.0
+        self._waiting: tuple[str, ...] = ()
+        self._queued_told = self._binding_lost = self._pane_gone = self._quiet = False
+        self._digest = ""
+        self._changed = 0.0
+        self._next_hosting = self._next_binding = 0.0
+
+    def _say(self, topic: str, now: float, text: str) -> None:
+        emit(f"{topic} {_clock(now)}: {text}")
+        self.events += 1
+
+    def _ledger_lines(self) -> list[str] | None:
+        try:
+            text = self.options.ledger.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return text.splitlines()
+
+    def _session(self) -> tuple[Session | None, str]:
+        try:
+            session = open_session(load_binding(self.options.ledger))
+        except LeadError as error:
+            return None, str(error)
+        return (session, "") if session.client is not None else (None, session.reason)
+
+    def _save(self, now: float) -> None:
+        state = {
+            "ledger": self._ledger,
+            "lines": self._lines,
+            "hosted": self._hosted,
+            "steps": self._steps,
+            "seen_at": now,
+        }
+        write_private(self._state_path, json.dumps(state))
+
+    def _earlier(self) -> dict[str, object]:
+        try:
+            state = as_dict(json.loads(self._state_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return {}
+        return state if state.get("ledger") == self._ledger else {}
+
+    def arm(self, now: float) -> None:
+        """Print the starting facts and what changed since the last watch ended."""
+        earlier = self._earlier()
+        lines = self._ledger_lines() or []
+        self._lines = len(lines)
+        self._hosted = hosting_state(self.options.repo)
+        session, reason = self._session()
+        view = read_pane(self.options.pane, self.options.tmux_socket)
+        facts = ["transport rpc" if session else f"transport pane ({reason})"]
+        if session:
+            self._rpc = True
+            self._steps = session.step_count
+            self._reported = self._candidate = _basic_state(session.summary)
+            facts += [
+                f"conversation {session.binding.conversation[:8]}",
+                f"agy {self._reported}",
+                f"steps {self._steps}",
+            ]
+        facts += [f"ledger lines={self._lines}", self._hosted or "hosting unread"]
+        facts.append(f"pane: input box {_box_words(view)}" if view else "pane: gone")
+        seen = earlier.get("seen_at")
+        gap = isinstance(seen, (int, float))
+        facts.append(f"unwatched for {int(now - seen)}s" if gap else "no earlier state")
+        emit(f"armed {_clock(now, zone=True)}: " + "; ".join(facts))
+        self._candidate_since = self._changed = now
+        self._digest = _digest(view)
+        self._pane_gone = view is None
+        self._next_hosting = now + HOSTING_EVERY_SECONDS
+        self._next_binding = now + BINDING_EVERY_SECONDS
+        if gap:
+            self._catch_up(earlier, lines, bool(session))
+        if not self._hosted:
+            self._hosted = as_str(earlier.get("hosted"))
+        self._save(now)
+
+    def _catch_up(
+        self, earlier: dict[str, object], lines: list[str], rpc: bool
+    ) -> None:
+        before = earlier.get("lines")
+        if isinstance(before, int) and len(lines) > before >= 0:
+            missed = len(lines) - before
+            if missed > MAX_CATCHUP_LINES:
+                emit(
+                    f"ledger while unwatched: {missed} new lines, the last "
+                    f"{MAX_CATCHUP_LINES} follow; read the others in the file"
+                )
+            for line in lines[-min(missed, MAX_CATCHUP_LINES) :]:
+                emit(f"ledger (while unwatched): {line[:LEDGER_LINE_CHARS]}")
+                self.events += 1
+        elif isinstance(before, int) and len(lines) < before:
+            emit(
+                f"ledger while unwatched: line count fell from {before} to "
+                f"{len(lines)}; the file was rewritten, read it"
+            )
+            self.events += 1
+        hosted = as_str(earlier.get("hosted"))
+        if hosted and self._hosted and hosted != self._hosted:
+            emit(f"hosting (while unwatched): {self._hosted} (was {hosted})")
+            self.events += 1
+        steps = earlier.get("steps")
+        if rpc and isinstance(steps, int) and 0 < steps < self._steps:
+            emit(f"agy (while unwatched): steps {steps} -> {self._steps}")
+            self.events += 1
+
+    def tick(self, now: float) -> None:
+        """Look once at the ledger, the hosting service, agy and the pane."""
+        self._watch_ledger(now)
+        if now >= self._next_hosting:
+            self._next_hosting = now + HOSTING_EVERY_SECONDS
+            hosted = hosting_state(self.options.repo)
+            if hosted and hosted != self._hosted:
+                self._say("hosting", now, f"{hosted} (was {self._hosted or 'unread'})")
+                self._hosted = hosted
+        view = read_pane(self.options.pane, self.options.tmux_socket)
+        session, reason = self._session()
+        if session:
+            try:
+                self._watch_agy(now, session, view)
+            except RpcError as error:
+                session, reason = None, str(error)
+        if self._rpc and session is None:
+            self._say("transport", now, f"rpc lost ({reason}); watching the pane only")
+        elif session and not self._rpc:
+            self._say("transport", now, "rpc again")
+        self._rpc = session is not None
+        self._watch_pane(now, view)
+        self._save(now)
+
+    def _watch_ledger(self, now: float) -> None:
+        lines = self._ledger_lines()
+        if lines is None:
+            return
+        if len(lines) > self._lines:
+            for line in lines[self._lines :]:
+                emit(f"ledger: {line[:LEDGER_LINE_CHARS]}")
+                self.events += 1
+        elif len(lines) < self._lines:
+            self._say(
+                "ledger",
+                now,
+                f"line count fell from {self._lines} to {len(lines)}; "
+                "the file was rewritten, read it",
+            )
+        self._lines = len(lines)
+
+    def _watch_agy(self, now: float, session: Session, view: PaneView | None) -> None:
+        state, steps = _basic_state(session.summary), session.step_count
+        if not self._rpc:
+            self._reported = self._candidate = state
+            self._candidate_since = now
+            self._steps = steps
+        if state != self._candidate:
+            self._candidate, self._candidate_since = state, now
+        lasted = now - self._candidate_since >= STATE_HOLD_SECONDS
+        if lasted and self._candidate != self._reported:
+            grew = f" (steps {self._steps} -> {steps})" if steps > self._steps else ""
+            self._say("agy", now, state + (grew if state == "idle" else ""))
+            self._reported, self._steps = state, steps
+        elif lasted and state == "idle" and steps > self._steps:
+            self._say("agy", now, f"ran briefly (steps {self._steps} -> {steps})")
+            self._steps = steps
+        waiting = tuple(sorted(waiting_kinds(session.summary)))
+        if waiting and waiting != self._waiting:
+            self._say("agy", now, f"waiting for an answer ({', '.join(waiting)})")
+        self._waiting = waiting
+        for _ in reconcile_pending(session):
+            self._say("lead message", now, "processed")
+        stuck = bool(session.binding.pending) and lasted and state == "idle"
+        if stuck and not self._queued_told:
+            self._say("lead message", now, "still queued although agy is idle")
+        self._queued_told = stuck
+        if now >= self._next_binding:
+            self._next_binding = now + BINDING_EVERY_SECONDS
+            verdict, why = binding_verdict(session, view, recent_steps(session))
+            if verdict == "lost" and not self._binding_lost:
+                self._say("binding", now, f"lost ({why})")
+                self._binding_lost = True
+            elif verdict == "ok" and self._binding_lost:
+                self._say("binding", now, "matches again")
+                self._binding_lost = False
+
+    def _watch_pane(self, now: float, view: PaneView | None) -> None:
+        if view is None:
+            if not self._pane_gone:
+                self._say("pane", now, "gone")
+            self._pane_gone = True
+            return
+        self._pane_gone = False
+        digest = _digest(view)
+        if digest != self._digest:
+            self._digest, self._changed, self._quiet = digest, now, False
+        elif not self._quiet and now - self._changed >= QUIET_AFTER_SECONDS:
+            quiet = int(now - self._changed)
+            self._say("pane", now, f"quiet for {quiet}s; input box {_box_words(view)}")
+            self._quiet = True
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Watch an agy run until interrupted, or until the first event with --once."""
+    if not PANE_RE.match(args.pane):
+        raise LeadError("that is not a tmux pane target")
+    if args.tmux_socket and not SOCKET_RE.match(args.tmux_socket):
+        raise LeadError("that is not a tmux socket name")
+    options = WatchOptions(
+        Path(args.ledger), Path(args.repo), args.pane, args.tmux_socket
+    )
+    watch = Watch(options)
+    watch.arm(time.time())
+    with contextlib.suppress(KeyboardInterrupt):
+        while not (args.once and watch.events):
+            time.sleep(WATCH_TICK_SECONDS)
+            watch.tick(time.time())
+    return EXIT_OK
 
 
 def cmd_bind(args: argparse.Namespace) -> int:
@@ -1623,6 +1991,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--tmux-socket", default="", help="tmux socket for an unbound send"
     )
     send.set_defaults(run=cmd_send)
+
+    watch = commands.add_parser("watch", help="one line per event; silent otherwise")
+    watch.add_argument("--ledger", required=True, help="the ledger file of the agy run")
+    watch.add_argument("--repo", required=True, help="repository whose origin is read")
+    watch.add_argument("--pane", required=True, help="tmux target of agy's pane")
+    watch.add_argument("--tmux-socket", default="", help="tmux socket name (tmux -L)")
+    watch.add_argument("--once", action="store_true", help="exit after the first event")
+    watch.set_defaults(run=cmd_watch)
     return parser
 
 

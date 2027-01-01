@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import stat
 import struct
 import threading
@@ -1421,6 +1422,21 @@ def test_draft_in_the_input_box_is_not_a_user_message() -> None:
     assert al.match_screen("\n".join(lines), STEPS) == "match"
 
 
+def test_empty_input_box_is_the_bare_mark_and_is_not_a_user_message() -> None:
+    foreign = "\n".join(
+        [
+            "> A request that belongs to some other conversation.",
+            RULE * 2,
+            ">",
+            RULE * 2,
+        ]
+    )
+    own = "\n".join(["> Owner asks for the feature.", RULE * 2, ">", RULE * 2])
+
+    assert al.match_screen(foreign, STEPS) == "mismatch"
+    assert al.match_screen(own, STEPS) == "match"
+
+
 def test_slash_command_before_the_label_on_screen_still_matches() -> None:
     steps = [
         user_step("Lead (advisor). ruling: stop and re-read the brief, section two.")
@@ -2533,3 +2549,520 @@ def test_failed_typing_is_uncertain_and_enter_is_not_pressed(
 
     assert code == al.EXIT_UNCERTAIN
     assert real.enters() == 0
+
+
+# --- watch ---------------------------------------------------------------------------------
+
+T0 = 1_800_000_000.0
+HOSTED = "main=aaaaaaaa open=[7:bbbbbbbb]"
+CLOCK_RE = re.compile(r" \d\d:\d\d:\d\d(?: [A-Z0-9+-]+)?:")
+
+
+@dataclass
+class Watching:
+    """A watch under test, a settable hosting state and the lines it printed."""
+
+    watch: al.Watch
+    capsys: pytest.CaptureFixture[str]
+    hosted: list[str]
+
+    def lines(self) -> list[str]:
+        """Lines printed since the last call, with the clock time removed."""
+        out = self.capsys.readouterr().out
+        return [CLOCK_RE.sub(":", line, count=1) for line in out.splitlines()]
+
+    def ticks(self, *offsets: float) -> list[str]:
+        """Run a tick at each offset from T0 and return what was printed."""
+        for offset in offsets:
+            self.watch.tick(T0 + offset)
+        return self.lines()
+
+
+@pytest.fixture
+def watching(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Watching]:
+    """Build a watch on the environment's ledger and pane; `arm` it unless told not to."""
+    hosted = [HOSTED]
+    monkeypatch.setattr(al, "hosting_state", lambda repo: hosted[0])
+
+    def build(bound: bool = True, armed: bool = True) -> Watching:
+        if bound:
+            env.bind()
+        env.live_pane()
+        options = al.WatchOptions(env.ledger, env.ledger.parent, "lead:0")
+        result = Watching(al.Watch(options), capsys, hosted)
+        if armed:
+            result.watch.arm(T0)
+            capsys.readouterr()
+            result.watch.events = 0
+        return result
+
+    return build
+
+
+def test_watch_armed_line_reports_the_starting_facts(
+    watching: Callable[..., Watching],
+) -> None:
+    w = watching(armed=False)
+
+    w.watch.arm(T0)
+
+    facts = f"ledger lines=1; {HOSTED}; pane: input box empty; no earlier state"
+    assert w.lines() == [
+        f"armed: transport rpc; conversation 11111111; agy idle; steps 4; {facts}"
+    ]
+    assert w.watch.events == 0
+
+
+def test_watch_of_an_unbound_ledger_watches_the_pane_only(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching(bound=False, armed=False)
+
+    w.watch.arm(T0)
+    env.ledger.write_text("one\ntwo\n", encoding="utf-8")
+
+    assert w.lines()[0].startswith(
+        "armed: transport pane (this ledger is not bound to a conversation; run bind "
+        "first); ledger lines=1;"
+    )
+    assert w.ticks(5) == ["ledger: two"]
+    assert env.fake.requests == []
+
+
+def test_watch_prints_each_new_ledger_line_once(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.ledger.write_text("one\ntwo\n" + "x" * 500 + "\n", encoding="utf-8")
+
+    first = w.ticks(5)
+    second = w.ticks(10)
+
+    assert first == ["ledger: two", "ledger: " + "x" * 320]
+    assert second == []
+    assert w.watch.events == 2
+
+
+def test_watch_says_when_the_ledger_was_rewritten(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    env.ledger.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    w = watching()
+    env.ledger.write_text("one\n", encoding="utf-8")
+
+    assert w.ticks(5) == [
+        "ledger: line count fell from 3 to 1; the file was rewritten, read it"
+    ]
+
+
+def test_watch_restart_reports_what_changed_while_unwatched(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    first = watching()
+    first.ticks(5)
+    env.ledger.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    first.hosted[0] = "main=cccccccc open=[]"
+    env.steps.extend([user_step("Another request from the owner."), agent_step("ok")])
+    again = watching(bound=False, armed=False)
+    again.hosted[0] = "main=cccccccc open=[]"
+
+    again.watch.arm(T0 + 125)
+
+    lines = again.lines()
+    assert lines[0].endswith("unwatched for 120s")
+    assert lines[1:] == [
+        "ledger (while unwatched): two",
+        "ledger (while unwatched): three",
+        f"hosting (while unwatched): main=cccccccc open=[] (was {HOSTED})",
+        "agy (while unwatched): steps 4 -> 6",
+    ]
+    assert again.watch.events == 4
+
+
+def test_watch_catch_up_shows_only_the_last_lines(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    watching().ticks(5)
+    env.ledger.write_text(
+        "".join(f"line {n}\n" for n in range(1, 41)), encoding="utf-8"
+    )
+    again = watching(bound=False, armed=False)
+
+    again.watch.arm(T0 + 60)
+
+    lines = again.lines()[1:]
+    assert lines[0] == (
+        "ledger while unwatched: 39 new lines, the last 12 follow; read the others in the file"
+    )
+    assert lines[1:] == [f"ledger (while unwatched): line {n}" for n in range(29, 41)]
+
+
+def test_watch_state_is_private_and_kept_per_ledger(
+    env: Env,
+    capsys: pytest.CaptureFixture[str],
+    watching: Callable[..., Watching],
+    tmp_path: Path,
+) -> None:
+    watching().ticks(5)
+    other = tmp_path / "other-ledger.md"
+    other.write_text("a\nb\n", encoding="utf-8")
+    second = al.Watch(al.WatchOptions(other, tmp_path, "lead:0"))
+
+    second.arm(T0 + 50)
+
+    files = sorted((env.state / "watch").iterdir())
+    assert len(files) == 2
+    assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in files)
+    assert "ledger lines=2" in capsys.readouterr().out
+
+
+def test_watch_reports_a_hosting_change(watching: Callable[..., Watching]) -> None:
+    w = watching()
+    w.hosted[0] = "main=dddddddd open=[7:bbbbbbbb]"
+
+    early = w.ticks(5, 10)
+    later = w.ticks(30, 60)
+
+    assert early == []
+    assert later == [f"hosting: main=dddddddd open=[7:bbbbbbbb] (was {HOSTED})"]
+
+
+def test_watch_keeps_the_last_hosting_state_while_it_cannot_be_read(
+    watching: Callable[..., Watching],
+) -> None:
+    w = watching()
+    w.hosted[0] = ""
+    silent = w.ticks(30)
+    w.hosted[0] = HOSTED
+
+    assert silent == []
+    assert w.ticks(60) == []
+
+
+def test_watch_reports_a_state_only_after_it_lasted(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+
+    early = w.ticks(5, 10)
+    held = w.ticks(15)
+    env.steps.extend([command_step("make test", 0), agent_step("All tests pass now.")])
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_IDLE"
+    back = w.ticks(20, 25, 30)
+
+    assert early == []
+    assert held == ["agy: running"]
+    assert back == ["agy: idle (steps 4 -> 6)"]
+
+
+def test_watch_treats_background_work_as_running(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.summaries[CONV]["notFullyIdle"] = True
+
+    assert w.ticks(5, 10, 15) == ["agy: running"]
+
+
+def test_short_flip_without_new_steps_prints_nothing(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+    w.ticks(5)
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_IDLE"
+
+    assert w.ticks(10, 15, 20, 25) == []
+
+
+def test_short_turn_that_added_steps_is_reported_once(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+    w.ticks(5)
+    env.steps.extend([user_step("Owner asks for the feature."), agent_step("failed")])
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_IDLE"
+
+    assert w.ticks(10, 15, 20, 25, 30) == ["agy: ran briefly (steps 4 -> 6)"]
+
+
+def test_watch_names_a_waiting_step_by_kind_only(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    question = {"askQuestion": {"questions": [{"question": "Pick a secret letter"}]}}
+    env.summaries[CONV]["waitingSteps"] = [{"step": {"requestedInteraction": question}}]
+
+    first = w.ticks(5, 10)
+    env.summaries[CONV]["waitingSteps"] = []
+    w.ticks(15)
+    env.summaries[CONV]["waitingSteps"] = [{"step": {"requestedInteraction": question}}]
+    second = w.ticks(20)
+
+    assert first == ["agy: waiting for an answer (askQuestion)"]
+    assert second == ["agy: waiting for an answer (askQuestion)"]
+
+
+def test_watch_reports_a_queued_lead_message_when_agy_takes_it(
+    env: Env, capsys: pytest.CaptureFixture[str], watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.send_mode = "queue"
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+    run(capsys, *send_args(env))
+    waiting = w.ticks(5, 10, 15)
+    env.queued.clear()
+    env.steps.append(user_step("x", env.sends()[0]["clientMessageId"]))
+
+    taken = w.ticks(20, 25)
+
+    assert waiting == ["agy: running"]
+    assert taken == ["lead message: processed"]
+    assert al.load_binding(env.ledger).pending == []
+
+
+def test_watch_says_once_when_a_message_stays_queued_while_agy_is_idle(
+    env: Env, capsys: pytest.CaptureFixture[str], watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+
+    assert w.ticks(5, 10, 15, 20, 25) == [
+        "lead message: still queued although agy is idle"
+    ]
+
+
+def test_watch_reports_a_lost_binding_once_and_its_recovery(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    pane = env.tmux.panes["lead:0"]
+    kept = list(pane["history"])
+    pane["history"] = [user_row("A request that belongs to some other conversation.")]
+
+    early = w.ticks(5, 10)
+    lost = w.ticks(30, 60)
+    pane["history"] = kept
+    back = w.ticks(90, 120)
+
+    assert early == []
+    assert lost == [
+        "binding: lost (the pane shows a user message that is not in the bound conversation)"
+    ]
+    assert back == ["binding: matches again"]
+
+
+def test_watch_does_not_call_an_unrecognisable_screen_a_lost_binding(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.tmux.panes["lead:0"]["history"] = ["  + a long diff", "  - fills the screen"]
+
+    assert w.ticks(30, 60) == []
+
+
+def test_watch_continues_on_the_pane_when_rpc_is_lost_and_says_when_it_is_back(
+    env: Env, watching: Callable[..., Watching], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = watching()
+    monkeypatch.setattr(al, "lock_holders", lambda path: [])
+    lost = w.ticks(5, 10)
+    env.ledger.write_text("one\ntwo\n", encoding="utf-8")
+    during = w.ticks(15)
+    monkeypatch.setattr(al, "lock_holders", lambda path: [os.getpid()])
+
+    back = w.ticks(20, 25)
+
+    reason = "no process holds the conversation's lock"
+    assert lost == [f"transport: rpc lost ({reason}); watching the pane only"]
+    assert during == ["ledger: two"]
+    assert back == ["transport: rpc again"]
+
+
+def test_watch_rpc_failure_prints_the_method_and_code_only(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.fake.unary["GetAllCascadeTrajectories"] = lambda body: (
+        500,
+        {"code": "internal", "message": f"private text {TOKEN}"},
+    )
+
+    lines = w.ticks(5, 10)
+
+    reason = "GetAllCascadeTrajectories failed: internal"
+    assert lines == [f"transport: rpc lost ({reason}); watching the pane only"]
+
+
+def test_watch_reports_a_quiet_pane_once_and_again_after_it_changed(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+
+    early = w.ticks(30, 60, 85)
+    quiet = w.ticks(90, 120, 200)
+    env.tmux.panes["lead:0"]["draft"] = "owner types"
+    w.ticks(205)
+    again = w.ticks(300)
+
+    assert early == []
+    assert quiet == ["pane: quiet for 90s; input box empty"]
+    assert again == ["pane: quiet for 95s; input box has text"]
+
+
+def test_watch_says_once_when_the_pane_is_gone(
+    env: Env, watching: Callable[..., Watching]
+) -> None:
+    w = watching(bound=False)
+    env.tmux.panes.clear()
+
+    assert w.ticks(5, 10, 15) == ["pane: gone"]
+
+
+def test_watch_lines_never_carry_conversation_text(
+    env: Env, capsys: pytest.CaptureFixture[str], watching: Callable[..., Watching]
+) -> None:
+    w = watching()
+    env.summaries[CONV]["status"] = "CASCADE_RUN_STATUS_RUNNING"
+    env.steps.extend(
+        [user_step("SECRET-USER-TEXT is here"), agent_step("SECRET-AGENT-TEXT")]
+    )
+    env.live_pane()["history"].append(user_row("SECRET-USER-TEXT is here"))
+    payload = base64.b64encode(b"SECRET-TASK-TEXT").decode()
+    env.queued.append(
+        {
+            "id": "t",
+            "sender": f"{CONV}/task-1",
+            "content": "SECRET-TASK-TEXT",
+            "stepPayload": payload,
+        }
+    )
+
+    out = "\n".join(w.ticks(5, 10, 15, 30, 60, 90, 120))
+
+    assert "agy: running" in out
+    assert "SECRET" not in out
+    assert TOKEN not in out
+
+
+def test_watch_once_returns_after_the_first_event(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.live_pane()
+    monkeypatch.setattr(al, "hosting_state", lambda repo: HOSTED)
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            env.ledger.write_text("one\ntwo\n", encoding="utf-8")
+        if len(sleeps) > 5:
+            raise AssertionError("watch --once did not stop")
+
+    monkeypatch.setattr(al.time, "sleep", sleep)
+
+    code, out, _ = run(
+        capsys,
+        "watch",
+        "--ledger",
+        str(env.ledger),
+        "--repo",
+        str(env.ledger.parent),
+        "--pane",
+        "lead:0",
+        "--once",
+    )
+
+    assert code == 0
+    assert out.splitlines()[0].startswith("armed ")
+    assert out.splitlines()[1:] == ["ledger: two"]
+    assert sleeps == [al.WATCH_TICK_SECONDS] * 2
+
+
+@pytest.mark.parametrize("missing", ["--ledger", "--repo", "--pane"])
+def test_watch_requires_a_ledger_a_repository_and_a_pane(
+    env: Env, missing: str
+) -> None:
+    args = [
+        "watch",
+        "--ledger",
+        str(env.ledger),
+        "--repo",
+        str(env.ledger.parent),
+        "--pane",
+        "lead:0",
+    ]
+    index = args.index(missing)
+    del args[index : index + 2]
+
+    with pytest.raises(SystemExit) as caught:
+        al.main(args)
+
+    assert caught.value.code == 2
+
+
+def test_pending_send_written_during_a_reconcile_is_kept(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.bind()
+    env.send_mode = "queue"
+    run(capsys, *send_args(env))
+    first = env.sends()[0]["clientMessageId"]
+    env.queued.clear()
+    env.steps.append(user_step("x", first))
+    late = al.PendingSend("agy-lead-late", "f" * 64, time.time(), 4, "queued")
+    real = al.queued_message_ids
+
+    def racing(session: al.Session, wanted: set[str]) -> set[str] | None:
+        other = al.load_binding(env.ledger)
+        other.pending.append(late)
+        al.save_binding(other)
+        return real(session, wanted)
+
+    monkeypatch.setattr(al, "queued_message_ids", racing)
+    session = al.open_session(al.load_binding(env.ledger))
+
+    done = al.reconcile_pending(session)
+
+    assert [entry.id for entry in done] == [first]
+    assert [entry.id for entry in al.load_binding(env.ledger).pending] == [
+        "agy-lead-late"
+    ]
+
+
+def test_hosting_state_reads_main_and_the_open_pull_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name, script in {
+        "git": "echo 0123456789abcdef0123456789abcdef01234567 refs/heads/main",
+        "gh": """echo '[{"number":12,"headRefOid":"feedfacecafe"},{"number":3,"headRefOid":"0a0b0c0d0e0f"}]'""",
+    }.items():
+        tool = folder / name
+        tool.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        tool.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH", str(folder) + os.pathsep + "/bin" + os.pathsep + "/usr/bin"
+    )
+
+    assert al.hosting_state(tmp_path) == "main=01234567 open=[12:feedface,3:0a0b0c0d]"
+
+
+def test_hosting_state_is_empty_when_main_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    tool = folder / "git"
+    tool.write_text("#!/bin/sh\nexit 128\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+
+    assert al.hosting_state(tmp_path) == ""
