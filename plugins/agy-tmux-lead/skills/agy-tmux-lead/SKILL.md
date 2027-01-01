@@ -241,12 +241,15 @@ $LEAD send --ledger "$LEDGER" --kind ruling --slash boost --text-file <file> --p
   agy at its next step; use it only for a ruling that stops work in a wrong
   direction.
 - **The body may have several lines** when it goes through the server. A body
-  that has to be typed into the pane must be one line.
+  that has to be typed into the pane must be one line, and short: a line of
+  more than about 1,000 characters can be left in the input box without
+  Enter (exit 4).
 - **`--pane "$PANE"`** allows the helper to type the message into the pane
   when the server certainly took nothing. Leave it out and the command stops
-  with exit 3 instead. Typing happens only while the pane runs the bound agy
-  with the bound conversation open, shows an empty input box with no dialog
-  open, and never for `--when next`.
+  with exit 3 instead. Typing happens only while the pane runs the bound agy,
+  the bound conversation's lock is held (what that does and does not prove is
+  in `references/rpc.md`), the input box is empty with no dialog open, and
+  never for `--when next`.
 
 What the command says, and what you do next:
 
@@ -257,7 +260,7 @@ What the command says, and what you do next:
 | `transport: send-keys (<reason>)` then `typed` | The server path was not usable; the message was typed and shows on the pane. | Note the reason. |
 | exit 3, `not sent: ...` | Nothing reached agy. | Read the reason; fix it or report to the owner. |
 | exit 4, `delivery unknown` or `typed, but ...` | It may or may not have arrived. | **Do not send it again.** Read `tail` and the pane, then decide. |
-| exit 5 | The pane does not show the bound conversation or has left it (`/clear`, `/fork`, `/resume`), or the ledger is not bound. Nothing was sent or typed. | Get the id of the conversation the pane shows now: the owner tells you, or you ask agy for it by hand (`references/send-keys.md`; `send` will not type for a ledger whose binding is stale). Then `bind` again; if it refuses, report to the owner. |
+| exit 5 | The pane does not show the bound conversation or has left it (`/clear`, `/fork`, `/resume`), or the ledger is not bound. Nothing was sent or typed. | Tell the owner that the pane left the bound conversation, and ask which conversation to lead now and for its id. Do not type into the pane to ask agy: it shows a conversation nobody bound, and `send` refuses for that reason. Then `bind` again; if it refuses, report to the owner. |
 | exit 1 | The helper itself failed (`internal error (...)`). | For a send, treat it as exit 4. |
 
 The same text is refused while an earlier send of it is queued or

@@ -228,6 +228,19 @@ tests use it.
   some TUI has the bound conversation open, not that the pane does. With the
   conversation open in a second TUI, the pane on another one and RPC not
   usable, the message is typed into the pane's conversation.
+- The pane is read again after the lock lookup, and the text is typed a few
+  milliseconds later. An owner who runs `/clear` exactly then gets the text
+  in the new conversation.
+- Enter is pressed when the box holds the typed line, or a visible part of it
+  of at least 16 letters or digits. An owner who edits that line within the
+  second before Enter submits the edited line.
+- The input box is recognised with up to 24 rows. A longer draft (about 2,000
+  characters in an 80-column pane), or one taller than the pane, is typed but
+  not entered: exit 4, with the text left in the box.
+- How agy draws a line typed during a running turn, before it becomes a
+  step, was not measured (a message queued over RPC does not show). If it
+  shows as a `>` row, the next send takes it for a foreign message and stops
+  with exit 5.
 - After `/fork` and `/resume <old id>`, the copy and the original have the same
   `lastUserInputTime`; the helper refuses until a new message makes them
   differ.
